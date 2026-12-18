@@ -1,0 +1,430 @@
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, thread, time::Duration};
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+fn cmd_in(state_dir: &Path) -> Command {
+    let mut cmd = Command::cargo_bin("agent-question").unwrap();
+    cmd.env("AGENT_QUESTION_DIR", state_dir)
+        .env_remove("AGENT_QUESTION_SESSION_ID")
+        .env_remove("AGENT_QUESTION_SESSION_FILE")
+        .env_remove("AGENT_ID_SESSION_ID");
+    cmd
+}
+
+#[test]
+fn skill_flag_prints_manual_without_touching_state() {
+    let dir = TempDir::new().unwrap();
+    let missing_state = dir.path().join("should-not-exist");
+
+    cmd_in(&missing_state)
+        .arg("--skill")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("agent-question ask"))
+        .stdout(predicate::str::contains("XDG_STATE_HOME"));
+
+    assert!(!missing_state.exists());
+}
+
+#[test]
+fn uses_xdg_state_home_by_default() {
+    let dir = TempDir::new().unwrap();
+    let xdg_state = dir.path().join("xdg-state");
+
+    let output = Command::cargo_bin("agent-question")
+        .unwrap()
+        .env_remove("AGENT_QUESTION_DIR")
+        .env("XDG_STATE_HOME", &xdg_state)
+        .args(["path", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let paths: Value = serde_json::from_slice(&output).unwrap();
+    let expected_dir = xdg_state.join("agent-question");
+    assert_eq!(paths["dir"], expected_dir.display().to_string());
+    assert_eq!(
+        paths["active"],
+        expected_dir.join("active.jsonl").display().to_string()
+    );
+    assert_eq!(
+        paths["history"],
+        expected_dir.join("history.jsonl").display().to_string()
+    );
+}
+
+#[test]
+fn integrates_with_agent_id_and_falls_back_to_session_id() {
+    let dir = TempDir::new().unwrap();
+    let state = dir.path().join("state");
+    let fake_bin = dir.path().join("bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+
+    // Fake `agent-id` binary returning a structured assignment for `sess-known`.
+    let fake_agent_id = fake_bin.join("agent-id");
+    fs::write(
+        &fake_agent_id,
+        r#"#!/bin/sh
+if [ "$1" = "lookup" ] && [ "$2" = "sess-known" ]; then
+  cat <<'JSON'
+{
+  "version": 1,
+  "session_id": "sess-known",
+  "name": "Peziza Humber of Lighthouse",
+  "slug": "peziza-humber-lighthouse",
+  "cwd": "/tmp/fake-repo",
+  "extensions": {
+    "omp": {
+      "data": { "session_file": "/tmp/sessions/sess-known.jsonl", "state": "working" },
+      "updated_at": "2026-12-18T14:00:00Z"
+    }
+  }
+}
+JSON
+  exit 0
+fi
+exit 1
+"#,
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&fake_agent_id).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&fake_agent_id, perms).unwrap();
+
+    // With agent-id installed & session registered: enriched with slug, name, session_file, cwd.
+    let out = cmd_in(&state)
+        .env("PATH", format!("{}:/usr/bin:/bin", fake_bin.display()))
+        .args([
+            "ask",
+            "--session-id",
+            "sess-known",
+            "--question",
+            "Need direction?",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let record: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(record["agent"]["id"], "peziza-humber-lighthouse");
+    assert_eq!(record["agent"]["slug"], "peziza-humber-lighthouse");
+    assert_eq!(record["agent"]["name"], "Peziza Humber of Lighthouse");
+    assert_eq!(record["agent"]["session_id"], "sess-known");
+    assert_eq!(
+        record["agent"]["session_file"],
+        "/tmp/sessions/sess-known.jsonl"
+    );
+
+    // Without agent-id on PATH: cleanly falls back to session_id!
+    let empty_bin = dir.path().join("empty-bin");
+    fs::create_dir_all(&empty_bin).unwrap();
+    let fallback_out = cmd_in(&state)
+        .env("PATH", empty_bin.display().to_string())
+        .args([
+            "ask",
+            "--session-id",
+            "raw-session-123",
+            "--question",
+            "Fallback works?",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let fallback: Value = serde_json::from_slice(&fallback_out).unwrap();
+    assert_eq!(fallback["agent"]["id"], "raw-session-123");
+    assert_eq!(fallback["agent"]["session_id"], "raw-session-123");
+    assert!(fallback["agent"].get("slug").is_none());
+}
+
+#[test]
+fn full_lifecycle_schema_validation_override_and_history_revision() {
+    let dir = TempDir::new().unwrap();
+    let state = dir.path().join("state");
+
+    let spec = json!({
+        "subject": "Migration plan",
+        "context": "Moving from v1 to v2",
+        "metadata": { "pr": 99, "area": "storage" },
+        "questions": [
+            {
+                "id": "mode",
+                "label": "Mode",
+                "prompt": "Pick rollout mode",
+                "kind": "single_select",
+                "options": [
+                    { "value": "canary", "label": "Canary", "recommended": true },
+                    { "value": "direct", "label": "Direct" }
+                ]
+            },
+            {
+                "id": "checks",
+                "label": "Checks",
+                "prompt": "Blocking checks",
+                "kind": "multi_select",
+                "options": ["lint", "unit", "e2e"]
+            },
+            {
+                "id": "notes",
+                "label": "Notes",
+                "prompt": "Additional context",
+                "kind": "free_text"
+            }
+        ]
+    });
+
+    let created_bytes = cmd_in(&state)
+        .args(["ask", "--input", "-", "--session-id", "sess-a", "--json"])
+        .write_stdin(spec.to_string())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let created: Value = serde_json::from_slice(&created_bytes).unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["status"], "pending");
+    assert_eq!(created["revision"], 0);
+    assert_eq!(created["metadata"]["pr"], 99);
+
+    // Appears in active list, not in history.
+    cmd_in(&state)
+        .args(["list", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(&id));
+    cmd_in(&state)
+        .args(["list", "--history", "--json"])
+        .assert()
+        .success()
+        .stdout("[]\n");
+
+    // Rejects selecting 2 options on single_select!
+    cmd_in(&state)
+        .args([
+            "answer",
+            &id,
+            "--select",
+            "mode:canary",
+            "--select",
+            "mode:direct",
+            "--skip-question",
+            "checks",
+            "--skip-question",
+            "notes",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("at most one option"));
+
+    // Rejects selecting an option on free_text!
+    cmd_in(&state)
+        .args([
+            "answer",
+            &id,
+            "--select",
+            "mode:canary",
+            "--skip-question",
+            "checks",
+            "--select",
+            "notes:bogus",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("free_text"));
+
+    // Valid answer: multi-select chooses 2 options, single_select chooses option + extra notes!
+    let answered_bytes = cmd_in(&state)
+        .args([
+            "answer",
+            &id[..10],
+            "--select",
+            "mode:canary",
+            "--notes-for",
+            "mode:Start at 1%",
+            "--select",
+            "checks:unit",
+            "--select",
+            "checks:e2e",
+            "--notes-for",
+            "notes:Coordinate with SRE",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let answered: Value = serde_json::from_slice(&answered_bytes).unwrap();
+    assert_eq!(answered["status"], "answered");
+    assert_eq!(answered["revision"], 1);
+    assert_eq!(
+        answered["response"]["answers"][0]["selected"][0]["value"],
+        "canary"
+    );
+    assert_eq!(
+        answered["response"]["answers"][0]["selected"][0]["label"],
+        "Canary"
+    );
+    assert_eq!(answered["response"]["answers"][0]["notes"], "Start at 1%");
+    assert_eq!(
+        answered["response"]["answers"][1]["selected"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Moved out of active.jsonl into history.jsonl!
+    cmd_in(&state)
+        .args(["list", "--json"])
+        .assert()
+        .success()
+        .stdout("[]\n");
+    cmd_in(&state)
+        .args(["list", "--history", "--session-id", "sess-a", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(&id));
+
+    // Revise in history with pure free-form notes override (no options selected at all!).
+    let revised_bytes = cmd_in(&state)
+        .args([
+            "answer",
+            &id,
+            "--notes",
+            "Actually hold off on migration until next sprint.",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let revised: Value = serde_json::from_slice(&revised_bytes).unwrap();
+    assert_eq!(revised["revision"], 2);
+    assert_eq!(
+        revised["response"]["notes"],
+        "Actually hold off on migration until next sprint."
+    );
+
+    // Prune history cleanly.
+    cmd_in(&state).args(["prune"]).assert().failure();
+    cmd_in(&state)
+        .args(["prune", "--all", "--dry-run", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"removed_count\":1"));
+    cmd_in(&state)
+        .args(["prune", "--all", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"remaining_count\":0"));
+}
+
+#[test]
+fn watch_wait_picks_up_asynchronous_answer() {
+    let dir = TempDir::new().unwrap();
+    let state = dir.path().join("state");
+
+    let created_bytes = cmd_in(&state)
+        .args([
+            "ask",
+            "--session-id",
+            "sess-watch",
+            "--question",
+            "Proceed?",
+            "--option",
+            "yes=Yes",
+            "--option",
+            "no=No",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let created: Value = serde_json::from_slice(&created_bytes).unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let state_clone = state.clone();
+    let id_clone = id.clone();
+    let answerer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(120));
+        cmd_in(&state_clone)
+            .args(["answer", &id_clone, "--select", "yes", "--notes", "ship it"])
+            .assert()
+            .success();
+    });
+
+    let watched_bytes = cmd_in(&state)
+        .args(["watch", "--id", &id, "--wait", "--poll-ms", "50", "--json"])
+        .timeout(Duration::from_secs(5))
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    answerer.join().unwrap();
+
+    let watched: Value = serde_json::from_slice(&watched_bytes).unwrap();
+    assert_eq!(watched["id"], id);
+    assert_eq!(watched["status"], "answered");
+    assert_eq!(watched["revision"], 1);
+    assert_eq!(
+        watched["response"]["answers"][0]["selected"][0]["value"],
+        "yes"
+    );
+    assert_eq!(watched["response"]["answers"][0]["notes"], "ship it");
+}
+
+#[test]
+fn dismiss_moves_pending_to_history() {
+    let dir = TempDir::new().unwrap();
+    let state = dir.path().join("state");
+
+    let id = String::from_utf8(
+        cmd_in(&state)
+            .args(["ask", "--question", "Dismiss me?"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    let dismissed_bytes = cmd_in(&state)
+        .args(["dismiss", &id, "--reason", "No longer relevant", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let dismissed: Value = serde_json::from_slice(&dismissed_bytes).unwrap();
+    assert_eq!(dismissed["status"], "dismissed");
+    assert_eq!(dismissed["revision"], 1);
+    assert_eq!(dismissed["response"]["notes"], "No longer relevant");
+
+    cmd_in(&state)
+        .args(["show", &id])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("dismissed"))
+        .stdout(predicate::str::contains("No longer relevant"));
+}

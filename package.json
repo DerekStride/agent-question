@@ -1,0 +1,32 @@
+{
+  "name": "agent-question",
+  "description": "Asynchronous human-in-the-loop question queue and Pi/OMP extension for coding-agent sessions",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DerekStride/agent-question.git"
+  },
+  "type": "module",
+  "engines": {
+    "bun": ">=1.3.14"
+  },
+  "scripts": {
+    "test:omp": "bun test extensions/agent-question.test.ts",
+    "test:pi": "node --test extensions/agent-question.pi.test.ts"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/agent-question.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "omp": {
+    "extensions": [
+      "./extensions/agent-question.ts"
+    ]
+  }
+}
