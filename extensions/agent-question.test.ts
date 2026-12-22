@@ -19,6 +19,7 @@ import {
 
 const ENV_KEYS = [
   "PATH",
+  "AGENT_QUESTION_BACKEND",
   "AGENT_QUESTION_DIR",
   "AGENT_QUESTION_SESSION_ID",
   "AGENT_QUESTION_SESSION_FILE",
@@ -333,3 +334,28 @@ describe("OMP agent-question extension", () => {
     }
   });
 });
+
+if (process.env.AGENT_QUESTION_TEST_BIN_DIR) {
+  test("real SQLite CLI delivers each revision once", async () => {
+    process.env.PATH = `${process.env.AGENT_QUESTION_TEST_BIN_DIR}:${process.env.PATH}`;
+    process.env.AGENT_QUESTION_BACKEND = "sqlite";
+    const h = ompHarness("sqlite-omp");
+    h.emit("session_start");
+    try {
+      const result = await h.tools.get("ask")!.execute(
+        "sqlite", { questions: [{ id: "target", question: "Where to deploy?", options: ["staging", "production"] }] }, undefined, undefined, h.context,
+      );
+      const { id } = result.details.request as QuestionRequestRecord;
+      for (const revision of [1, 2]) {
+        execFileSync("agent-question", ["answer", id, "--notes", "decision " + revision]);
+        await waitFor(() => h.sent.length === revision);
+        expect(h.sent[revision - 1][0].details?.revision).toBe(revision);
+      }
+      execFileSync("agent-question", ["ask", "--question", "Another request?"]);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(h.sent.length).toBe(2);
+    } finally {
+      h.emit("session_shutdown");
+    }
+  });
+}

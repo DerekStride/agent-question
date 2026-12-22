@@ -158,10 +158,7 @@ pub fn render_empty_state(frame: &mut Frame, app: &App, area: Rect) {
                     Style::default().fg(ALUCARD_FG),
                 )),
                 Line::from(Span::styled(
-                    format!(
-                        "Watching {}/active.jsonl for new questions…",
-                        app.state_dir_display
-                    ),
+                    format!("Watching {} for new questions…", app.state_dir_display),
                     Style::default().fg(ALUCARD_COMMENT),
                 )),
                 Line::from(""),

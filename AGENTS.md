@@ -13,7 +13,8 @@
 |---|---|
 | `src/schema.rs` | Strongly typed request/question/answer schema, flexible JSON input adapters, and strict response validation |
 | `src/identity.rs` | Best-effort `agent-id` enrichment and session-ID fallback |
-| `src/store.rs` | `XDG_STATE_HOME` path resolution, `flock` serialization, atomic JSONL rewrites, revision transitions, and pruning |
+| `src/store/sqlite.rs` | SQLite request rows, schema checks and transactions |
+| `src/store.rs` | Domain façade, `XDG_STATE_HOME` path resolution, `flock` serialization, atomic JSONL rewrites, revision transitions, and pruning |
 | `src/cli.rs` | Clap command definitions and CLI subcommand handlers |
 | `src/skill.rs` | Canonical usage manual printed by `agent-question --skill` |
 | `src/tui/app.rs` | Shared TUI state and store-backed input handling (Active/History views, drafts, reload preservation) |
@@ -35,12 +36,16 @@ State directory resolution order:
 2. `$XDG_STATE_HOME/agent-question` (when non-empty)
 3. `$HOME/.local/state/agent-question`
 
-Files:
+The CLI chooses `--backend` over `AGENT_QUESTION_BACKEND` over `filesystem`. Both frontends and CLI handlers use `Store`. HTTP fails before storage access. Extensions inherit selection and watch the files reported by `path --json`.
+
+SQLite uses one `questions.sqlite3` per state directory with application ID 1095848276 and schema version 1. Initialize only an empty database inside an immediate transaction and reject unknown schemas. Each row holds one request with structured JSON fields for nested values. The first answer or dismissal assigns history order. Edits preserve that order. Read both views in one snapshot and acquire an immediate transaction before resolving IDs for edits or selecting rows for pruning. Use the default rollback journal so changes are visible on the database file.
+
+Default filesystem layout
 - `active.jsonl` — pending `QuestionRequest` records (`status: "pending"`, `revision: 0`).
 - `history.jsonl` — answered or dismissed records (`revision >= 1`).
 - `.lock` — advisory `flock` lock serializing cross-file transitions.
 
-All writes write to a sibling temporary file, call `sync_all`, and atomically `rename` into place. Answering a pending question writes `history.jsonl` before removing the record from `active.jsonl` so answers are never lost on interruption.
+The filesystem backend writes a sibling temporary file, calls `sync_all`, and atomically renames the file into place. Answering a pending question writes `history.jsonl` before removing the record from `active.jsonl` so answers are never lost on interruption.
 
 ## Schema & revision contract
 
@@ -71,6 +76,8 @@ cargo test --all --locked --verbose
 bun run test:omp
 bun run test:pi
 ```
+
+To include real SQLite CLI delivery tests in both extension suites, run `cargo build --locked` and export `AGENT_QUESTION_TEST_BIN_DIR="$PWD/target/debug"` before the Bun commands.
 
 Smoke-test the CLI manual and local extension:
 

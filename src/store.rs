@@ -17,6 +17,8 @@ use crate::schema::{
     AgentInfo, Answer, NewRequestSpec, QuestionRequest, RequestStatus, Response, SCHEMA_VERSION,
 };
 
+mod sqlite;
+
 pub const STATE_DIR_ENV: &str = "AGENT_QUESTION_DIR";
 pub const ACTIVE_FILENAME: &str = "active.jsonl";
 pub const HISTORY_FILENAME: &str = "history.jsonl";
@@ -33,10 +35,17 @@ pub enum RecordLocation {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct StorePaths {
-    pub dir: PathBuf,
-    pub active: PathBuf,
-    pub history: PathBuf,
+#[serde(untagged)]
+pub enum StorePaths {
+    Filesystem {
+        dir: PathBuf,
+        active: PathBuf,
+        history: PathBuf,
+    },
+    Sqlite {
+        dir: PathBuf,
+        database: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -54,14 +63,15 @@ pub struct PruneReport {
     pub removed_ids: Vec<String>,
 }
 
-/// JSONL-backed question store rooted in `$XDG_STATE_HOME/agent-question`.
+/// Domain operations shared by CLI and embedded frontends.
 #[derive(Debug, Clone)]
 pub struct Store {
+    sqlite: Option<sqlite::Database>,
     dir: PathBuf,
 }
 
 impl Store {
-    pub fn from_env(override_dir: Option<PathBuf>) -> Result<Self> {
+    pub fn resolve_dir(override_dir: Option<PathBuf>) -> Result<PathBuf> {
         let dir = if let Some(path) = override_dir {
             path
         } else if let Some(path) = non_empty_env_path(STATE_DIR_ENV) {
@@ -75,40 +85,48 @@ impl Store {
                 .join("agent-question")
         };
 
-        Ok(Self::new(dir))
+        Ok(dir)
     }
 
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self { dir, sqlite: None }
+    }
+
+    pub fn sqlite(dir: PathBuf) -> Self {
+        Self {
+            sqlite: Some(sqlite::Database(dir.join("questions.sqlite3"))),
+            dir,
+        }
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    pub fn active_path(&self) -> PathBuf {
+    fn active_path(&self) -> PathBuf {
         self.dir.join(ACTIVE_FILENAME)
     }
 
-    pub fn history_path(&self) -> PathBuf {
+    fn history_path(&self) -> PathBuf {
         self.dir.join(HISTORY_FILENAME)
     }
 
     pub fn paths(&self) -> StorePaths {
-        StorePaths {
+        if let Some(db) = &self.sqlite {
+            return StorePaths::Sqlite {
+                dir: self.dir.clone(),
+                database: db.0.clone(),
+            };
+        }
+        StorePaths::Filesystem {
             dir: self.dir.clone(),
             active: self.active_path(),
             history: self.history_path(),
         }
     }
 
-    /// Create a new pending question request and append it to `active.jsonl`.
     pub fn create(&self, spec: NewRequestSpec, agent: AgentInfo) -> Result<QuestionRequest> {
-        self.with_exclusive_lock(|| {
-            let mut active = read_jsonl(&self.active_path())?;
-            let history = read_jsonl(&self.history_path())?;
-
-            let id = generate_unique_id(&active, &history);
+        let build = |id| -> Result<QuestionRequest> {
             let now = Utc::now();
 
             let request = QuestionRequest {
@@ -128,24 +146,42 @@ impl Store {
             };
             request.validate()?;
 
+            Ok(request)
+        };
+        if let Some(db) = &self.sqlite {
+            return db.create(build(Ulid::generate().to_string())?);
+        }
+        self.with_exclusive_lock(|| {
+            let mut active = read_jsonl(&self.active_path())?;
+            let history = read_jsonl(&self.history_path())?;
+            let request = build(generate_unique_id(&active, &history))?;
             active.push(request.clone());
             write_jsonl_atomic(&self.active_path(), &active)?;
             Ok(request)
         })
     }
 
-    /// Read all pending question requests from `active.jsonl`.
+    /// Read all pending question requests.
     pub fn list_active(&self) -> Result<Vec<QuestionRequest>> {
+        if let Some(db) = &self.sqlite {
+            return db.list(true);
+        }
         self.with_shared_lock(|| read_jsonl(&self.active_path()))
     }
 
-    /// Read all answered/dismissed question requests from `history.jsonl`.
+    /// Read all answered/dismissed question requests.
     pub fn list_history(&self) -> Result<Vec<QuestionRequest>> {
+        if let Some(db) = &self.sqlite {
+            return db.list(false);
+        }
         self.with_shared_lock(|| read_jsonl(&self.history_path()))
     }
 
     /// Read both active and history snapshots under a single shared lock.
     pub fn snapshot(&self) -> Result<(Vec<QuestionRequest>, Vec<QuestionRequest>)> {
+        if let Some(db) = &self.sqlite {
+            return db.snapshot();
+        }
         self.with_shared_lock(|| {
             let active = read_jsonl(&self.active_path())?;
             let history = read_jsonl(&self.history_path())?;
@@ -153,8 +189,11 @@ impl Store {
         })
     }
 
-    /// Find a request by exact ID or unambiguous prefix across active and history files.
+    /// Find a request by exact ID or unambiguous prefix across active and history.
     pub fn find(&self, query: &str) -> Result<Option<(RecordLocation, QuestionRequest)>> {
+        if let Some(db) = &self.sqlite {
+            return db.find(query);
+        }
         self.with_shared_lock(|| {
             let active = read_jsonl(&self.active_path())?;
             let history = read_jsonl(&self.history_path())?;
@@ -170,149 +209,88 @@ impl Store {
         })
     }
 
-    /// Answer a pending question (moving it from `active.jsonl` to `history.jsonl`),
-    /// OR update an existing answer in `history.jsonl` (incrementing `revision`).
-    pub fn answer(&self, id_or_prefix: &str, response: Response) -> Result<QuestionRequest> {
-        self.with_exclusive_lock(|| {
-            let mut active = read_jsonl(&self.active_path())?;
-            let mut history = read_jsonl(&self.history_path())?;
-
-            let Some((location, idx)) = resolve_id(id_or_prefix, &active, &history)? else {
-                bail!("no question request found matching '{id_or_prefix}'");
-            };
-
-            let now = Utc::now();
-            match location {
-                RecordLocation::Active => {
-                    let mut req = active.remove(idx);
-                    let validated = req.validate_response(&response)?;
-                    req.status = RequestStatus::Answered;
-                    req.revision = req.revision.saturating_add(1);
-                    req.response = Some(validated);
-                    req.answered_at = Some(now);
-                    req.updated_at = now;
-
-                    history.push(req.clone());
-                    // Write history first so an answer is never lost if a crash occurs mid-transition.
-                    write_jsonl_atomic(&self.history_path(), &history)?;
-                    write_jsonl_atomic(&self.active_path(), &active)?;
-                    Ok(req)
-                }
-                RecordLocation::History => {
-                    let req = &mut history[idx];
-                    let validated = req.validate_response(&response)?;
-                    req.status = RequestStatus::Answered;
-                    req.revision = req.revision.saturating_add(1);
-                    req.response = Some(validated);
-                    if req.answered_at.is_none() {
-                        req.answered_at = Some(now);
-                    }
-                    req.updated_at = now;
-
-                    let updated = req.clone();
-                    write_jsonl_atomic(&self.history_path(), &history)?;
-                    Ok(updated)
-                }
-            }
+    pub fn answer(&self, id: &str, response: Response) -> Result<QuestionRequest> {
+        self.revise(id, |req| {
+            req.response = Some(req.validate_response(&response)?);
+            req.status = RequestStatus::Answered;
+            Ok(())
         })
     }
 
-    /// Dismiss a question request without answering, moving it from `active.jsonl` to `history.jsonl`
-    /// (or updating an existing history entry) and bumping `revision`.
     pub fn dismiss(
         &self,
-        id_or_prefix: &str,
+        id: &str,
         reason: Option<String>,
         answered_by: Option<String>,
     ) -> Result<QuestionRequest> {
-        self.with_exclusive_lock(|| {
-            let mut active = read_jsonl(&self.active_path())?;
-            let mut history = read_jsonl(&self.history_path())?;
-
-            let Some((location, idx)) = resolve_id(id_or_prefix, &active, &history)? else {
-                bail!("no question request found matching '{id_or_prefix}'");
-            };
-
-            let now = Utc::now();
-            let reason = reason.and_then(|s| {
-                let t = s.trim();
-                if t.is_empty() {
-                    None
-                } else {
-                    Some(t.to_string())
-                }
+        let clean = |s: String| (!s.trim().is_empty()).then(|| s.trim().to_owned());
+        self.revise(id, |req| {
+            req.status = RequestStatus::Dismissed;
+            req.response = Some(Response {
+                answers: req
+                    .questions
+                    .iter()
+                    .map(|q| Answer {
+                        question_id: q.id.clone(),
+                        selected: vec![],
+                        notes: None,
+                        skipped: true,
+                    })
+                    .collect(),
+                notes: reason.and_then(clean),
+                answered_by: answered_by.and_then(clean),
             });
-            let answered_by = answered_by.and_then(|s| {
-                let t = s.trim();
-                if t.is_empty() {
-                    None
-                } else {
-                    Some(t.to_string())
-                }
-            });
-
-            match location {
-                RecordLocation::Active => {
-                    let mut req = active.remove(idx);
-                    let answers = req
-                        .questions
-                        .iter()
-                        .map(|q| Answer {
-                            question_id: q.id.clone(),
-                            selected: Vec::new(),
-                            notes: None,
-                            skipped: true,
-                        })
-                        .collect();
-                    req.status = RequestStatus::Dismissed;
-                    req.revision = req.revision.saturating_add(1);
-                    req.response = Some(Response {
-                        answers,
-                        notes: reason,
-                        answered_by,
-                    });
-                    req.answered_at = Some(now);
-                    req.updated_at = now;
-
-                    history.push(req.clone());
-                    write_jsonl_atomic(&self.history_path(), &history)?;
-                    write_jsonl_atomic(&self.active_path(), &active)?;
-                    Ok(req)
-                }
-                RecordLocation::History => {
-                    let req = &mut history[idx];
-                    let answers = req
-                        .questions
-                        .iter()
-                        .map(|q| Answer {
-                            question_id: q.id.clone(),
-                            selected: Vec::new(),
-                            notes: None,
-                            skipped: true,
-                        })
-                        .collect();
-                    req.status = RequestStatus::Dismissed;
-                    req.revision = req.revision.saturating_add(1);
-                    req.response = Some(Response {
-                        answers,
-                        notes: reason,
-                        answered_by,
-                    });
-                    req.updated_at = now;
-                    let updated = req.clone();
-                    write_jsonl_atomic(&self.history_path(), &history)?;
-                    Ok(updated)
-                }
-            }
+            Ok(())
         })
     }
 
-    /// Prune entries from `history.jsonl` matching the provided filter.
+    fn revise(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut QuestionRequest) -> Result<()>,
+    ) -> Result<QuestionRequest> {
+        let apply = |req: &mut QuestionRequest| -> Result<()> {
+            edit(req)?;
+            req.revision = req.revision.checked_add(1).context("revision overflow")?;
+            req.updated_at = Utc::now();
+            req.answered_at.get_or_insert(req.updated_at);
+            Ok(())
+        };
+        if let Some(db) = &self.sqlite {
+            return db.revise(id, apply);
+        }
+        self.with_exclusive_lock(|| {
+            let mut active = read_jsonl(&self.active_path())?;
+            let mut history = read_jsonl(&self.history_path())?;
+            let (location, idx) = resolve_id(id, &active, &history)?
+                .with_context(|| format!("no question request found matching '{id}'"))?;
+            let req = match location {
+                RecordLocation::Active => {
+                    history.push(active.remove(idx));
+                    history.last_mut().unwrap()
+                }
+                RecordLocation::History => &mut history[idx],
+            };
+            apply(req)?;
+            let updated = req.clone();
+            // Persist history first so interruption cannot lose an answer.
+            write_jsonl_atomic(&self.history_path(), &history)?;
+            if location == RecordLocation::Active {
+                write_jsonl_atomic(&self.active_path(), &active)?;
+            }
+            Ok(updated)
+        })
+    }
+
+    /// Prune entries matching the provided filter.
     pub fn prune(&self, filter: &PruneFilter, dry_run: bool) -> Result<PruneReport> {
         if !filter.all && filter.before.is_none() && filter.keep.is_none() {
             bail!("prune requires at least one of --before, --older-than, --keep, or --all");
         }
 
+        if let Some(db) = &self.sqlite {
+            return db.prune(filter, dry_run);
+        }
         if dry_run {
             return self.with_shared_lock(|| {
                 let history = read_jsonl(&self.history_path())?;

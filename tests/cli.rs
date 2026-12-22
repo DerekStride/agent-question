@@ -8,10 +8,19 @@ use tempfile::TempDir;
 fn cmd_in(state_dir: &Path) -> Command {
     let mut cmd = Command::cargo_bin("agent-question").unwrap();
     cmd.env("AGENT_QUESTION_DIR", state_dir)
+        .env_remove("AGENT_QUESTION_BACKEND")
         .env_remove("AGENT_QUESTION_SESSION_ID")
         .env_remove("AGENT_QUESTION_SESSION_FILE")
         .env_remove("AGENT_ID_SESSION_ID");
     cmd
+}
+
+fn commands_for(backend: &'static str) -> impl Fn(&Path) -> Command + Copy {
+    move |dir| {
+        let mut cmd = cmd_in(dir);
+        cmd.env("AGENT_QUESTION_BACKEND", backend);
+        cmd
+    }
 }
 
 #[test]
@@ -36,6 +45,7 @@ fn uses_xdg_state_home_by_default() {
 
     let output = Command::cargo_bin("agent-question")
         .unwrap()
+        .env_remove("AGENT_QUESTION_BACKEND")
         .env_remove("AGENT_QUESTION_DIR")
         .env("XDG_STATE_HOME", &xdg_state)
         .args(["path", "--json"])
@@ -148,6 +158,12 @@ exit 1
 
 #[test]
 fn full_lifecycle_schema_validation_override_and_history_revision() {
+    full_lifecycle_schema_validation_override_and_history_revision_with("filesystem");
+    full_lifecycle_schema_validation_override_and_history_revision_with("sqlite");
+}
+
+fn full_lifecycle_schema_validation_override_and_history_revision_with(backend: &'static str) {
+    let run = commands_for(backend);
     let dir = TempDir::new().unwrap();
     let state = dir.path().join("state");
 
@@ -182,7 +198,7 @@ fn full_lifecycle_schema_validation_override_and_history_revision() {
         ]
     });
 
-    let created_bytes = cmd_in(&state)
+    let created_bytes = run(&state)
         .args(["ask", "--input", "-", "--session-id", "sess-a", "--json"])
         .write_stdin(spec.to_string())
         .assert()
@@ -198,19 +214,19 @@ fn full_lifecycle_schema_validation_override_and_history_revision() {
     assert_eq!(created["metadata"]["pr"], 99);
 
     // Appears in active list, not in history.
-    cmd_in(&state)
+    run(&state)
         .args(["list", "--json"])
         .assert()
         .success()
         .stdout(predicate::str::contains(&id));
-    cmd_in(&state)
+    run(&state)
         .args(["list", "--history", "--json"])
         .assert()
         .success()
         .stdout("[]\n");
 
     // Rejects selecting 2 options on single_select!
-    cmd_in(&state)
+    run(&state)
         .args([
             "answer",
             &id,
@@ -228,7 +244,7 @@ fn full_lifecycle_schema_validation_override_and_history_revision() {
         .stderr(predicate::str::contains("at most one option"));
 
     // Rejects selecting an option on free_text!
-    cmd_in(&state)
+    run(&state)
         .args([
             "answer",
             &id,
@@ -244,7 +260,7 @@ fn full_lifecycle_schema_validation_override_and_history_revision() {
         .stderr(predicate::str::contains("free_text"));
 
     // Valid answer: multi-select chooses 2 options, single_select chooses option + extra notes!
-    let answered_bytes = cmd_in(&state)
+    let answered_bytes = run(&state)
         .args([
             "answer",
             &id[..10],
@@ -287,19 +303,19 @@ fn full_lifecycle_schema_validation_override_and_history_revision() {
     );
 
     // Moved out of active.jsonl into history.jsonl!
-    cmd_in(&state)
+    run(&state)
         .args(["list", "--json"])
         .assert()
         .success()
         .stdout("[]\n");
-    cmd_in(&state)
+    run(&state)
         .args(["list", "--history", "--session-id", "sess-a", "--json"])
         .assert()
         .success()
         .stdout(predicate::str::contains(&id));
 
     // Revise in history with pure free-form notes override (no options selected at all!).
-    let revised_bytes = cmd_in(&state)
+    let revised_bytes = run(&state)
         .args([
             "answer",
             &id,
@@ -321,13 +337,13 @@ fn full_lifecycle_schema_validation_override_and_history_revision() {
     );
 
     // Prune history cleanly.
-    cmd_in(&state).args(["prune"]).assert().failure();
-    cmd_in(&state)
+    run(&state).args(["prune"]).assert().failure();
+    run(&state)
         .args(["prune", "--all", "--dry-run", "--json"])
         .assert()
         .success()
         .stdout(predicate::str::contains("\"removed_count\":1"));
-    cmd_in(&state)
+    run(&state)
         .args(["prune", "--all", "--json"])
         .assert()
         .success()
@@ -336,10 +352,16 @@ fn full_lifecycle_schema_validation_override_and_history_revision() {
 
 #[test]
 fn watch_wait_picks_up_asynchronous_answer() {
+    watch_wait_picks_up_asynchronous_answer_with("filesystem");
+    watch_wait_picks_up_asynchronous_answer_with("sqlite");
+}
+
+fn watch_wait_picks_up_asynchronous_answer_with(backend: &'static str) {
+    let run = commands_for(backend);
     let dir = TempDir::new().unwrap();
     let state = dir.path().join("state");
 
-    let created_bytes = cmd_in(&state)
+    let created_bytes = run(&state)
         .args([
             "ask",
             "--session-id",
@@ -364,13 +386,13 @@ fn watch_wait_picks_up_asynchronous_answer() {
     let id_clone = id.clone();
     let answerer = thread::spawn(move || {
         thread::sleep(Duration::from_millis(120));
-        cmd_in(&state_clone)
+        run(&state_clone)
             .args(["answer", &id_clone, "--select", "yes", "--notes", "ship it"])
             .assert()
             .success();
     });
 
-    let watched_bytes = cmd_in(&state)
+    let watched_bytes = run(&state)
         .args(["watch", "--id", &id, "--wait", "--poll-ms", "50", "--json"])
         .timeout(Duration::from_secs(5))
         .assert()
@@ -393,11 +415,17 @@ fn watch_wait_picks_up_asynchronous_answer() {
 
 #[test]
 fn dismiss_moves_pending_to_history() {
+    dismiss_moves_pending_to_history_with("filesystem");
+    dismiss_moves_pending_to_history_with("sqlite");
+}
+
+fn dismiss_moves_pending_to_history_with(backend: &'static str) {
+    let run = commands_for(backend);
     let dir = TempDir::new().unwrap();
     let state = dir.path().join("state");
 
     let id = String::from_utf8(
-        cmd_in(&state)
+        run(&state)
             .args(["ask", "--question", "Dismiss me?"])
             .assert()
             .success()
@@ -409,7 +437,7 @@ fn dismiss_moves_pending_to_history() {
     .trim()
     .to_string();
 
-    let dismissed_bytes = cmd_in(&state)
+    let dismissed_bytes = run(&state)
         .args(["dismiss", &id, "--reason", "No longer relevant", "--json"])
         .assert()
         .success()
@@ -421,10 +449,82 @@ fn dismiss_moves_pending_to_history() {
     assert_eq!(dismissed["revision"], 1);
     assert_eq!(dismissed["response"]["notes"], "No longer relevant");
 
-    cmd_in(&state)
+    run(&state)
         .args(["show", &id])
         .assert()
         .success()
         .stdout(predicate::str::contains("dismissed"))
         .stdout(predicate::str::contains("No longer relevant"));
+}
+
+#[test]
+fn selection_is_explicit_and_backends_are_isolated() {
+    let dir = TempDir::new().unwrap();
+    let state = dir.path().join("queue");
+    cmd_in(&state)
+        .args(["list", "--backend", "http"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("HTTP backend not implemented"));
+    assert!(!state.exists());
+    cmd_in(&state)
+        .args(["ask", "--question", "Default?"])
+        .assert()
+        .success();
+    let original = fs::read(state.join("active.jsonl")).unwrap();
+    commands_for("http")(&state)
+        .args(["--backend", "sqlite", "list", "--json"])
+        .assert()
+        .success()
+        .stdout("[]\n");
+    let db = state.join("questions.sqlite3");
+    assert!(db.is_file());
+    assert_eq!(fs::read(state.join("active.jsonl")).unwrap(), original);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.pragma_update(None, "user_version", 99).unwrap();
+    commands_for("sqlite")(&state)
+        .args(["ask", "--question", "Future?"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unsupported schema"));
+    assert_eq!(
+        conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        99
+    );
+}
+
+#[test]
+fn sqlite_serializes_concurrent_edits() {
+    let dir = TempDir::new().unwrap();
+    let run = commands_for("sqlite");
+    let out = run(dir.path())
+        .args(["ask", "--question", "Ready?"])
+        .assert()
+        .success();
+    let id = std::str::from_utf8(&out.get_output().stdout)
+        .unwrap()
+        .trim();
+    let mut revisions = thread::scope(|scope| {
+        let edits: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    let result = run(dir.path())
+                        .args(["answer", id, "--notes", "ready", "--json"])
+                        .assert()
+                        .success();
+                    serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap()
+                        ["revision"]
+                        .as_u64()
+                        .unwrap()
+                })
+            })
+            .collect();
+        edits
+            .into_iter()
+            .map(|edit| edit.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    revisions.sort();
+    assert_eq!(revisions, [1, 2, 3, 4, 5, 6]);
 }

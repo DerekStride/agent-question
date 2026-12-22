@@ -49,7 +49,7 @@ agent-question answer
 ```
 
 - Uses the Dracula **Alucard** (light) palette with Vim-first navigation: `j`/`k` move up and down, `Space` toggles options, `n` edits notes, `h`/`l` navigate across question tabs into the final **Submit** summary screen (where `Enter` submits), and `h` from the first question backs out to the queue list while preserving all draft progress.
-- Watches `active.jsonl` and `history.jsonl` live and reloads external changes without discarding in-progress drafts.
+- Watches the selected queue live and reloads external changes without discarding in-progress drafts.
 - Displays a clean empty screen when all pending questions have been answered.
 - Press `H` (or launch `agent-question answer --history`) to browse answered questions and modify any answer—saving bumps the revision so waiting agents receive the updated response automatically.
 - On any single-select or multi-select question, you can choose predefined options, attach extra notes alongside them, or skip the options completely and supply free-form notes instead.
@@ -58,7 +58,7 @@ agent-question answer
 
 Run `agent-question answer --focused` to open the oldest pending request without a sidebar. Use `J` and `K` to cycle through requests without losing drafts. Within a request, `Tab` advances through individual questions to Submit. Press `Enter` there to save. Going back from the first question or pressing `Esc` in normal mode keeps you in the editor.
 
-After submission the next pending request appears, or the screen waits for new questions. Press `H` to switch to History, or start with `agent-question answer --focused --history` for the most recently updated entry. Use the same controls to revise an answer. Press `?` for help or `q` to quit. Both interfaces use the same files.
+After submission the next pending request appears, or the screen waits for new questions. Press `H` to switch to History, or start with `agent-question answer --focused --history` for the most recently updated entry. Use the same controls to revise an answer. Press `?` for help or `q` to quit. Both interfaces use the same backend selection.
 
 ## Use it from the shell
 
@@ -101,7 +101,9 @@ agent-question prune --keep 100
 
 ## Storage location
 
-Questions are stored under `XDG_STATE_HOME` by default:
+The CLI uses `--backend` first, then `AGENT_QUESTION_BACKEND`, then `filesystem`. Both local backends resolve the queue directory in this order: `--dir`, `AGENT_QUESTION_DIR`, `$XDG_STATE_HOME/agent-question`, `$HOME/.local/state/agent-question`. There is no config file. Use a separate directory per project if you want independent queues.
+
+The default filesystem layout is
 
 ```text
 ~/.local/state/agent-question/
@@ -109,7 +111,18 @@ Questions are stored under `XDG_STATE_HOME` by default:
 └── history.jsonl   # answered & dismissed log (editable and prunable)
 ```
 
-Set `AGENT_QUESTION_DIR` (or pass `--dir <PATH>`) to override the state directory.
+To try SQLite, set the same environment in the shell launching Pi or OMP and in the shell running the TUI. Both extensions inherit these variables when they call the CLI. Restart the host when switching queues.
+
+```bash
+export AGENT_QUESTION_BACKEND=sqlite
+agent-question path --json
+agent-question ask --question "Which target?"
+agent-question answer --focused
+```
+
+SQLite uses `questions.sqlite3` in the selected directory. The first queue operation initializes an empty database. The two backends do not import or synchronize data. Switch back with `agent-question --backend filesystem list` to see your original pending questions. Both stores are local and unencrypted.
+
+`agent-question path --json` returns `dir` plus `active` and `history` for filesystem or `database` for SQLite. Selecting `http` fails with `HTTP backend not implemented` before accessing the queue or making any network request.
 
 Implementation details, schema invariants, test commands, and release notes are documented in [AGENTS.md](AGENTS.md).
 

@@ -82,11 +82,9 @@ export type QuestionRequestRecord = {
   answered_at?: string;
 };
 
-type StorePaths = {
-  dir: string;
-  active: string;
-  history: string;
-};
+type StorePaths =
+  | { dir: string; database: string }
+  | { dir: string; active: string; history: string };
 
 type RawOptionInput =
   | string
@@ -590,7 +588,12 @@ export default function agentQuestionExtension(pi: ExtensionAPI): void {
       const raw = await execCli(["path", "--json"], sessionEnv(state));
       if (state.disposed || active !== state) return undefined;
       const parsed = JSON.parse(raw) as StorePaths;
-      if (parsed && typeof parsed.dir === "string" && typeof parsed.history === "string") {
+      if (
+        parsed && typeof parsed.dir === "string" &&
+        ("database" in parsed
+          ? typeof parsed.database === "string"
+          : typeof parsed.active === "string" && typeof parsed.history === "string")
+      ) {
         state.paths = parsed;
         attachWatcherIfPossible(state);
         return parsed;
@@ -715,8 +718,8 @@ export default function agentQuestionExtension(pi: ExtensionAPI): void {
       if (!paths || state.disposed || active !== state) return;
       attachWatcherIfPossible(state);
 
-      const historySig = fileSignature(paths.history);
-      const activeSig = fileSignature(paths.active);
+      const historySig = fileSignature("database" in paths ? paths.database : paths.history);
+      const activeSig = "database" in paths ? historySig : fileSignature(paths.active);
 
       const historyChanged = force || historySig !== state.lastHistorySig;
       const activeChanged = force || activeSig !== state.lastActiveSig;
@@ -788,7 +791,7 @@ export default function agentQuestionExtension(pi: ExtensionAPI): void {
       "Pass a single question object or an array of questions to ask. Each question needs id, label (1-2 words), and plain-text question prompt.",
       "For ask questions with predefined options, set multi: false (or kind: 'single_select') when only one choice applies, and leave multi: true (default) when multiple choices apply. Omit options (or set kind: 'free_text') for free-form text.",
       "Options in ask can be strings or objects with { label, value, description?, recommended? }. The user can always reply with free-form notes instead of or alongside predefined options.",
-      "ask returns immediately after queueing the question in active.jsonl. Do not poll for the answer: stop and wait if you are blocked, or continue only with work that does not depend on the answer. Answers and later history revisions are injected automatically.",
+      "ask returns immediately after queueing the question. Do not poll for the answer: stop and wait if you are blocked, or continue only with work that does not depend on the answer. Answers and later history revisions are injected automatically.",
       "Keep all text fields in ask (subject, context, question, label, option labels/descriptions) plain text without markdown formatting.",
     ],
     parameters: ASK_TOOL_SCHEMA,

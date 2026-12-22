@@ -20,21 +20,38 @@ use crate::{
         SelectedOption,
     },
     skill,
-    store::{parse_duration, PruneFilter, Store, STATE_DIR_ENV},
+    store::{parse_duration, PruneFilter, Store, StorePaths, STATE_DIR_ENV},
     tui::{self, app::ViewMode},
 };
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum Backend {
+    Filesystem,
+    Sqlite,
+    Http,
+}
 
 #[derive(Debug, Parser)]
 #[command(
     name = "agent-question",
     version,
     about = "Asynchronous human-in-the-loop question queue, TUI, and agent extension",
-    long_about = "agent-question stores coding-agent questions in persistent XDG state JSONL files, lets humans answer or revise them via a TUI or CLI, and feeds answers back to agent sessions asynchronously."
+    long_about = "agent-question stores coding-agent questions in persistent local storage, lets humans answer or revise them via a TUI or CLI, and feeds answers back to agent sessions asynchronously."
 )]
 pub struct Cli {
     /// Print the canonical agent-facing usage manual and exit
     #[arg(long)]
     pub skill: bool,
+
+    /// Select local storage (HTTP is reserved)
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        env = "AGENT_QUESTION_BACKEND",
+        default_value = "filesystem"
+    )]
+    pub backend: Backend,
 
     /// Override the state directory (default: $XDG_STATE_HOME/agent-question)
     #[arg(long, global = true, env = STATE_DIR_ENV, value_name = "PATH")]
@@ -46,7 +63,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Queue a new pending question request in active.jsonl
+    /// Queue a new pending question request
     Ask(AskArgs),
     /// Launch the interactive TUI (no ID) or answer/revise a request by ID
     Answer(AnswerArgs),
@@ -58,9 +75,9 @@ pub enum Commands {
     Dismiss(DismissArgs),
     /// Watch for answered, dismissed, or revised question requests
     Watch(WatchArgs),
-    /// Prune entries from history.jsonl
+    /// Prune entries from history
     Prune(PruneArgs),
-    /// Print resolved XDG state directory and JSONL file paths
+    /// Print resolved XDG state directory and storage paths
     Path(PathArgs),
 }
 
@@ -222,7 +239,7 @@ impl AnswerArgs {
 
 #[derive(Debug, Args)]
 pub struct ListArgs {
-    /// List answered and dismissed questions from history.jsonl
+    /// List answered and dismissed questions from history
     #[arg(long, conflicts_with = "all")]
     pub history: bool,
 
@@ -326,11 +343,11 @@ pub struct PruneArgs {
     #[arg(long, value_name = "N")]
     pub keep: Option<usize>,
 
-    /// Remove all entries from history.jsonl
+    /// Remove all entries from history
     #[arg(long)]
     pub all: bool,
 
-    /// Preview matching entries without modifying history.jsonl
+    /// Preview matching entries without modifying history
     #[arg(long)]
     pub dry_run: bool,
 
@@ -360,7 +377,11 @@ pub fn run() -> Result<()> {
         std::process::exit(2);
     };
 
-    let store = Store::from_env(cli.dir)?;
+    let store = match cli.backend {
+        Backend::Filesystem => Store::new(Store::resolve_dir(cli.dir)?),
+        Backend::Sqlite => Store::sqlite(Store::resolve_dir(cli.dir)?),
+        Backend::Http => bail!("HTTP backend not implemented"),
+    };
 
     match command {
         Commands::Ask(args) => cmd_ask(&store, &args),
@@ -887,7 +908,7 @@ fn cmd_watch(store: &Store, args: &WatchArgs) -> Result<()> {
     let (tx, rx) = mpsc::channel::<()>();
     let mut watcher = notify::recommended_watcher(
         move |res: std::result::Result<NotifyEvent, notify::Error>| {
-            if res.is_ok() {
+            if res.is_ok_and(|event| !event.kind.is_access()) {
                 let _ = tx.send(());
             }
         },
@@ -985,9 +1006,16 @@ fn cmd_path(store: &Store, args: &PathArgs) -> Result<()> {
     if args.json {
         println!("{}", serde_json::to_string(&paths)?);
     } else {
-        println!("dir:     {}", paths.dir.display());
-        println!("active:  {}", paths.active.display());
-        println!("history: {}", paths.history.display());
+        println!("dir:     {}", store.dir().display());
+        match paths {
+            StorePaths::Filesystem {
+                active, history, ..
+            } => {
+                println!("active:  {}", active.display());
+                println!("history: {}", history.display());
+            }
+            StorePaths::Sqlite { database, .. } => println!("database: {}", database.display()),
+        }
     }
     Ok(())
 }

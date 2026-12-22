@@ -27,7 +27,7 @@ use notify::{Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
 use ratatui::{backend::CrosstermBackend, layout::Rect, Frame, Terminal};
 
 use crate::{
-    store::Store,
+    store::{Store, StorePaths},
     tui::app::{App, ViewMode},
 };
 
@@ -91,21 +91,23 @@ impl FileSig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StoreSig {
-    active: FileSig,
-    history: FileSig,
+enum StoreSig {
+    Filesystem(FileSig, FileSig),
+    Sqlite(FileSig),
 }
 
 impl StoreSig {
     fn capture(store: &Store) -> Self {
-        Self {
-            active: FileSig::capture(&store.active_path()),
-            history: FileSig::capture(&store.history_path()),
+        match store.paths() {
+            StorePaths::Filesystem {
+                active, history, ..
+            } => Self::Filesystem(FileSig::capture(&active), FileSig::capture(&history)),
+            StorePaths::Sqlite { database, .. } => Self::Sqlite(FileSig::capture(&database)),
         }
     }
 }
 
-/// Launch the interactive TUI over `active.jsonl` and `history.jsonl`.
+/// Launch the interactive TUI over the selected store.
 pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Result<()> {
     // Ensure state directory exists so the filesystem watcher can attach immediately.
     fs::create_dir_all(store.dir())
@@ -114,7 +116,7 @@ pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Re
     let mut app = App::from_store(store, initial_view)?;
     let mut last_sig = StoreSig::capture(store);
 
-    // Watch the state directory for external JSONL changes.
+    // Watch the state directory for external storage changes.
     let (fs_tx, fs_rx) = mpsc::channel::<()>();
     let _watcher = start_watcher(store.dir(), fs_tx);
 

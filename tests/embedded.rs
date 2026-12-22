@@ -13,17 +13,23 @@ use serde_json::json;
 
 #[test]
 fn focused_host() -> anyhow::Result<()> {
-    exercise(Focused, false)
+    exercise(Focused, false, Store::new)?;
+    exercise(Focused, false, Store::sqlite)
 }
 
 #[test]
 fn inbox_host() -> anyhow::Result<()> {
-    exercise(Inbox, true)
+    exercise(Inbox, true, Store::new)?;
+    exercise(Inbox, true, Store::sqlite)
 }
 
-fn exercise(screen: impl Frontend, sidebar: bool) -> anyhow::Result<()> {
+fn exercise(
+    screen: impl Frontend,
+    sidebar: bool,
+    open: fn(std::path::PathBuf) -> Store,
+) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = Store::new(dir.path().into());
+    let store = open(dir.path().into());
     let mut app = App::from_store(&store, ViewMode::Active)?;
     let input: RequestInput = serde_json::from_value(json!({
         "questions": [{"id":"mode", "kind":"single_select", "prompt":"Which mode?", "options":["Fast","Safe"]}]

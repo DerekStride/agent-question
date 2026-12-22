@@ -1,7 +1,7 @@
 /// Canonical agent-facing usage manual printed by `agent-question --skill`.
 pub const MANUAL: &str = r#"# agent-question — Asynchronous human-in-the-loop question queue
 
-Use `agent-question` when a coding agent needs a decision, clarification, or preference from a human. Questions are queued in persistent local JSONL state (`active.jsonl`); once answered (via the TUI or CLI), they move to `history.jsonl` and any connected Pi/OMP session receives the answer—and later history revisions—asynchronously.
+Use `agent-question` when a coding agent needs a decision, clarification, or preference from a human. Questions persist locally. Answering through the TUI or CLI moves a request to history. Connected Pi/OMP sessions receive answers and later revisions asynchronously.
 
 ## Workflow
 
@@ -14,15 +14,15 @@ Use `agent-question` when a coding agent needs a decision, clarification, or pre
 
 | Command | Purpose |
 |---|---|
-| `agent-question ask` | Queue a new pending question request in `active.jsonl` |
-| `agent-question answer` | Launch the interactive TUI over `active.jsonl` and `history.jsonl` (add `--history` to open History, `--focused` to hide the sidebar, or both) |
+| `agent-question ask` | Queue a new pending question request |
+| `agent-question answer` | Launch the interactive TUI over the active queue and history (add `--history` to open History, `--focused` to hide the sidebar, or both) |
 | `agent-question answer <ID>` | Answer a pending request or revise an answered history entry non-interactively |
 | `agent-question list` | List pending requests (`--history` for history, `--all` for both) |
 | `agent-question show <ID>` | Show one request by full ID or unambiguous prefix (4+ chars) |
-| `agent-question dismiss <ID>` | Dismiss a pending request without answering (moves to `history.jsonl`) |
+| `agent-question dismiss <ID>` | Dismiss a pending request without answering (moves to history) |
 | `agent-question watch` | Stream NDJSON updates (`--wait` exits after one matching update) |
-| `agent-question prune` | Remove old entries from `history.jsonl` (`--older-than`, `--before`, `--keep`, `--all`, `--dry-run`) |
-| `agent-question path` | Print resolved state directory, `active.jsonl`, and `history.jsonl` paths |
+| `agent-question prune` | Remove old entries from history (`--older-than`, `--before`, `--keep`, `--all`, `--dry-run`) |
+| `agent-question path` | Print resolved state directory and backend paths |
 | `agent-question --skill` | Print this manual without touching state |
 
 Use `agent-question <command> --help` for full option details.
@@ -111,7 +111,7 @@ agent-question answer <ID> --response - --json <<'EOF'
 EOF
 ```
 
-Revise an already-answered entry in `history.jsonl` (increments `revision`):
+Revise an already-answered entry in history (increments `revision`):
 
 ```bash
 agent-question answer <ID> --select direct --notes "Changed my mind—full cutover is fine." --json
@@ -127,16 +127,17 @@ agent-question prune --keep 100 --json
 ## Storage, identity, and configuration
 
 - **State directory:** `$AGENT_QUESTION_DIR` → `$XDG_STATE_HOME/agent-question` → `~/.local/state/agent-question` (overridable per invocation with `--dir <PATH>`).
-- **Files:** `active.jsonl` (pending questions) and `history.jsonl` (answered/dismissed log). Writes are flock-serialized and atomically replaced.
+- **Backend:** `--backend` overrides `AGENT_QUESTION_BACKEND` (default `filesystem`). SQLite (`sqlite`) uses a separate `questions.sqlite3` in the same directory without importing existing data. Use matching environment settings for Pi/OMP and the TUI. Selecting `http` fails with `HTTP backend not implemented`.
+- **Filesystem:** `active.jsonl` (pending questions) and `history.jsonl` (answered/dismissed log). Writes are flock-serialized and atomically replaced.
 - **Identity:** Uses `--session-id` / `AGENT_QUESTION_SESSION_ID` (falling back to `AGENT_ID_SESSION_ID`) and enriches with `agent-id lookup <ID> --json` when `agent-id` is installed. If `agent-id` is absent or the session is unregistered, falls back directly to the session ID.
-- **Revisions:** Pending entries have `revision: 0`. First answer sets `revision: 1`; every subsequent edit in `history.jsonl` increments `revision` and updates `updated_at`, allowing watchers and extensions to deliver revisions without duplicates.
+- **Revisions:** Pending entries have `revision: 0`. First answer sets `revision: 1`; every subsequent edit in history increments `revision` and updates `updated_at`, allowing watchers and extensions to deliver revisions without duplicates.
 
 ## Limits and recovery
 
-- Local single-machine plaintext JSONL without authentication or encryption—do not put secrets in questions or notes.
+- Local single-machine plaintext storage without authentication or encryption—do not put secrets in questions or notes.
 - Non-zero exit code with an error on stderr indicates invalid schema/selection, unknown or ambiguous ID, or I/O failure.
 - Corrupt JSONL lines are skipped with a stderr warning rather than crashing reads.
-- `prune` requires an explicit selector (`--before`, `--older-than`, `--keep`, or `--all`) and never touches `active.jsonl`.
+- `prune` requires an explicit selector (`--before`, `--older-than`, `--keep`, or `--all`) and never removes pending questions.
 "#;
 
 pub fn print() {
