@@ -1,5 +1,13 @@
+//! Embed the question UI with [App::from_store] and [Frontend::render].
+//! Route key presses to [Frontend::handle_key] and call [App::reload_from_store]
+//! with `true` when another process changes the queue. The host decides
+//! whether to honor [App::should_quit] or stop on its own completion event.
+//! [run] provides the standalone terminal and watcher loop.
+
 pub mod app;
 pub mod ui;
+
+pub use ui::{Focused, Inbox};
 
 use std::{
     fs, io,
@@ -9,19 +17,25 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use crossterm::{
-    event::{self, Event, KeyEventKind},
+    event::{self, Event, KeyEvent, KeyEventKind},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use notify::{Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
-use ratatui::{backend::CrosstermBackend, Terminal};
+use ratatui::{backend::CrosstermBackend, layout::Rect, Frame, Terminal};
 
 use crate::{
     store::Store,
     tui::app::{App, ViewMode},
 };
+
+/// A question screen that can be hosted without starting the standalone loop.
+pub trait Frontend {
+    fn handle_key(&self, app: &mut App, key: KeyEvent, store: &Store);
+    fn render(&self, frame: &mut Frame, area: Rect, app: &App, now: DateTime<Utc>);
+}
 
 struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<io::Stdout>>,
@@ -92,14 +106,12 @@ impl StoreSig {
 }
 
 /// Launch the interactive TUI over `active.jsonl` and `history.jsonl`.
-pub fn run(store: &Store, initial_view: ViewMode) -> Result<()> {
+pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Result<()> {
     // Ensure state directory exists so the filesystem watcher can attach immediately.
     fs::create_dir_all(store.dir())
         .with_context(|| format!("creating state directory {}", store.dir().display()))?;
 
-    let (active, history) = store.snapshot()?;
-    let display_dir = display_path(store.dir());
-    let mut app = App::new(active, history, initial_view, display_dir);
+    let mut app = App::from_store(store, initial_view)?;
     let mut last_sig = StoreSig::capture(store);
 
     // Watch the state directory for external JSONL changes.
@@ -111,7 +123,7 @@ pub fn run(store: &Store, initial_view: ViewMode) -> Result<()> {
     loop {
         guard
             .terminal
-            .draw(|frame| ui::render(frame, &app, Utc::now()))
+            .draw(|frame| frontend.render(frame, frame.area(), &app, Utc::now()))
             .context("drawing TUI frame")?;
 
         if app.should_quit {
@@ -122,7 +134,7 @@ pub fn run(store: &Store, initial_view: ViewMode) -> Result<()> {
         if event::poll(Duration::from_millis(150)).context("polling terminal events")? {
             if let Event::Key(key) = event::read().context("reading terminal event")? {
                 if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-                    app.handle_key(key, store);
+                    frontend.handle_key(&mut app, key, store);
                     // Capture our own write signature so we don't treat local submissions as external edits.
                     last_sig = StoreSig::capture(store);
                 }

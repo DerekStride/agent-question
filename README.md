@@ -54,6 +54,12 @@ agent-question answer
 - Press `H` (or launch `agent-question answer --history`) to browse answered questions and modify any answer—saving bumps the revision so waiting agents receive the updated response automatically.
 - On any single-select or multi-select question, you can choose predefined options, attach extra notes alongside them, or skip the options completely and supply free-form notes instead.
 
+### Focus on one request
+
+Run `agent-question answer --focused` to open the oldest pending request without a sidebar. Use `J` and `K` to cycle through requests without losing drafts. Within a request, `Tab` advances through individual questions to Submit. Press `Enter` there to save. Going back from the first question or pressing `Esc` in normal mode keeps you in the editor.
+
+After submission the next pending request appears, or the screen waits for new questions. Press `H` to switch to History, or start with `agent-question answer --focused --history` for the most recently updated entry. Use the same controls to revise an answer. Press `?` for help or `q` to quit. Both interfaces use the same files.
+
 ## Use it from the shell
 
 Queue a question:

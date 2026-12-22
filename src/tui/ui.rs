@@ -3,12 +3,12 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
     Frame,
 };
 
 use crate::{
-    schema::{Question, QuestionKind, QuestionRequest, RequestStatus},
+    schema::{Question, QuestionKind, QuestionRequest},
     tui::app::{short_id, App, DraftRequest, FocusPane, InputMode, ToastKind, ViewMode},
 };
 
@@ -27,29 +27,35 @@ const ALUCARD_PURPLE: Color = Color::Rgb(0x64, 0x4a, 0xc9);
 const ALUCARD_RED: Color = Color::Rgb(0xb5, 0x2b, 0x1d);
 const ALUCARD_YELLOW: Color = Color::Rgb(0x7a, 0x60, 0x00);
 
-pub fn render(frame: &mut Frame, app: &App, now: DateTime<Utc>) {
-    let chunks = Layout::vertical([
+mod focused;
+mod inbox;
+
+pub use focused::Focused;
+pub use inbox::Inbox;
+
+fn regions(area: Rect) -> [Rect; 3] {
+    Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(5),
         Constraint::Length(2),
     ])
-    .split(frame.area());
+    .areas(area)
+}
 
-    render_header(frame, app, chunks[0]);
-    render_body(frame, app, now, chunks[1]);
-    render_footer(frame, app, chunks[2]);
+type Navigation = [(&'static str, &'static str); 3];
 
+fn render_dialog(frame: &mut Frame, app: &App, area: Rect, navigation: Navigation) {
     match &app.input_mode {
-        InputMode::Help => render_help_modal(frame),
+        InputMode::Help => render_help_modal(frame, area, navigation),
         InputMode::ConfirmDismiss {
             request_id,
             subject,
-        } => render_dismiss_modal(frame, request_id, subject),
+        } => render_dismiss_modal(frame, area, request_id, subject),
         _ => {}
     }
 }
 
-fn render_header(frame: &mut Frame, app: &App, area: Rect) {
+pub fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     let active_label = format!("Active ({})", app.active.len());
     let history_label = format!("History ({})", app.history.len());
 
@@ -122,26 +128,7 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(header, area);
 }
 
-fn render_body(frame: &mut Frame, app: &App, now: DateTime<Utc>, area: Rect) {
-    if app.current_list().is_empty() {
-        render_empty_state(frame, app, area);
-        return;
-    }
-
-    // Two-pane layout on wide screens; single focused pane on narrow screens.
-    if area.width >= 84 {
-        let panes = Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)])
-            .split(area);
-        render_queue_list(frame, app, now, panes[0]);
-        render_workspace(frame, app, now, panes[1]);
-    } else if app.focus == FocusPane::List {
-        render_queue_list(frame, app, now, area);
-    } else {
-        render_workspace(frame, app, now, area);
-    }
-}
-
-fn render_empty_state(frame: &mut Frame, app: &App, area: Rect) {
+pub fn render_empty_state(frame: &mut Frame, app: &App, area: Rect) {
     let lines = match app.view {
         ViewMode::Active => {
             let history_hint = if app.history.is_empty() {
@@ -227,92 +214,7 @@ fn render_empty_state(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(empty, centered);
 }
 
-fn render_queue_list(frame: &mut Frame, app: &App, now: DateTime<Utc>, area: Rect) {
-    let focused = app.focus == FocusPane::List;
-    let border_color = if focused {
-        ALUCARD_PINK
-    } else {
-        ALUCARD_BORDER
-    };
-    let title = match app.view {
-        ViewMode::Active => " Pending Queue ",
-        ViewMode::History => " History ",
-    };
-
-    let items: Vec<ListItem> = app
-        .current_list()
-        .iter()
-        .map(|req| {
-            let has_draft_progress = app
-                .drafts
-                .get(&req.id)
-                .is_some_and(|d| d.dirty && req.status == RequestStatus::Pending);
-
-            let status_span = match req.status {
-                RequestStatus::Pending if has_draft_progress => {
-                    Span::styled("◐ ", Style::default().fg(ALUCARD_PURPLE))
-                }
-                RequestStatus::Pending => Span::styled("● ", Style::default().fg(ALUCARD_YELLOW)),
-                RequestStatus::Answered => Span::styled("✓ ", Style::default().fg(ALUCARD_GREEN)),
-                RequestStatus::Dismissed => Span::styled("✕ ", Style::default().fg(ALUCARD_RED)),
-            };
-
-            let rev_text = if req.revision > 1 {
-                format!(" r{}", req.revision)
-            } else {
-                String::new()
-            };
-            let q_count = format!("{}q", req.questions.len());
-            let age = format_relative_age(now, req.updated_at);
-
-            let line1 = Line::from(vec![
-                status_span,
-                Span::styled(
-                    req.subject.clone(),
-                    Style::default().fg(ALUCARD_FG).add_modifier(Modifier::BOLD),
-                ),
-            ]);
-            let line2 = Line::from(vec![
-                Span::raw("  "),
-                Span::styled(req.agent.id.clone(), Style::default().fg(ALUCARD_CYAN)),
-                Span::styled(
-                    format!(" · {q_count}{rev_text} · {age}"),
-                    Style::default().fg(ALUCARD_COMMENT),
-                ),
-            ]);
-            ListItem::new(vec![line1, line2])
-        })
-        .collect();
-
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .title(Span::styled(
-                    title,
-                    Style::default()
-                        .fg(if focused {
-                            ALUCARD_PINK
-                        } else {
-                            ALUCARD_SUBTLE
-                        })
-                        .add_modifier(Modifier::BOLD),
-                ))
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(border_color)),
-        )
-        .highlight_style(
-            Style::default()
-                .bg(ALUCARD_SELECTION)
-                .fg(ALUCARD_FG)
-                .add_modifier(Modifier::BOLD),
-        );
-
-    let mut state = ListState::default();
-    state.select(app.selected_index());
-    frame.render_stateful_widget(list, area, &mut state);
-}
-
-fn render_workspace(frame: &mut Frame, app: &App, now: DateTime<Utc>, area: Rect) {
+pub fn render_workspace(frame: &mut Frame, app: &App, now: DateTime<Utc>, area: Rect) {
     let Some(req) = app.selected_request() else {
         return;
     };
@@ -913,7 +815,7 @@ fn render_editing_line(label: &str, buffer: &crate::tui::app::TextBuffer) -> Lin
     ])
 }
 
-fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
+fn render_footer(frame: &mut Frame, app: &App, area: Rect, navigation: &str) {
     let on_submit = app
         .selected_request()
         .zip(app.current_draft())
@@ -939,7 +841,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     };
 
     let footer = Paragraph::new(Line::from(Span::styled(
-        format!(" {hint}"),
+        format!(" {navigation}{hint}"),
         Style::default().fg(ALUCARD_COMMENT),
     )))
     .block(
@@ -950,8 +852,8 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(footer, area);
 }
 
-fn render_dismiss_modal(frame: &mut Frame, request_id: &str, subject: &str) {
-    let area = centered_rect(60, 7, frame.area());
+fn render_dismiss_modal(frame: &mut Frame, area: Rect, request_id: &str, subject: &str) {
+    let area = centered_rect(60, 7, area);
     frame.render_widget(Clear, area);
 
     let lines = vec![
@@ -989,23 +891,17 @@ fn render_dismiss_modal(frame: &mut Frame, request_id: &str, subject: &str) {
     frame.render_widget(modal, area);
 }
 
-fn render_help_modal(frame: &mut Frame) {
-    let area = centered_rect(76, 17, frame.area());
+fn render_help_modal(frame: &mut Frame, area: Rect, navigation: Navigation) {
+    let area = centered_rect(76, 17, area);
     frame.render_widget(Clear, area);
 
     let rows = vec![
-        (
-            "j / k  or  ↓ / ↑",
-            "Move options (Workspace) or requests (Queue List)",
-        ),
+        navigation[0],
         (
             "l / →  or  Tab",
             "Next question tab → advances to Submit summary screen",
         ),
-        (
-            "h / ←  or  Shift+Tab",
-            "Previous question tab (at Q1, returns to Queue List, saving progress)",
-        ),
+        navigation[1],
         (
             "Space  or  1–9",
             "Toggle option (on Submit tab, 1–9 jumps to that question)",
@@ -1023,10 +919,7 @@ fn render_help_modal(frame: &mut Frame) {
             "Enter (on Submit tab)",
             "Submit answer (Active) or save new revision (History)",
         ),
-        (
-            "Esc  /  J / K",
-            "Return to Queue List / jump next or previous request",
-        ),
+        navigation[2],
         ("d", "Dismiss active request without answering"),
         ("H", "Toggle Active queue ↔ History log"),
         ("r  /  ?  /  q", "Reload from disk / Toggle help / Quit"),
@@ -1107,6 +1000,7 @@ fn shorten_path(path: &str) -> String {
 mod tests {
     use super::*;
     use crate::schema::{AgentInfo, QuestionOption, SCHEMA_VERSION};
+    use crate::{schema::RequestStatus, tui::Frontend};
     use ratatui::{backend::TestBackend, Terminal};
     use serde_json::json;
 
@@ -1166,7 +1060,7 @@ mod tests {
         let backend = TestBackend::new(100, 24);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render(frame, &app, Utc::now()))
+            .draw(|frame| Inbox.render(frame, frame.area(), &app, Utc::now()))
             .unwrap();
 
         let rendered: String = terminal
@@ -1193,7 +1087,9 @@ mod tests {
 
         let backend = TestBackend::new(110, 28);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|frame| render(frame, &app, now)).unwrap();
+        terminal
+            .draw(|frame| Inbox.render(frame, frame.area(), &app, now))
+            .unwrap();
 
         let q_rendered: String = terminal
             .backend()
@@ -1209,7 +1105,9 @@ mod tests {
 
         // Navigate to Submit tab and verify summary screen renders.
         app.drafts.get_mut(&req.id).unwrap().active_tab = 1;
-        terminal.draw(|frame| render(frame, &app, now)).unwrap();
+        terminal
+            .draw(|frame| Inbox.render(frame, frame.area(), &app, now))
+            .unwrap();
         let submit_rendered: String = terminal
             .backend()
             .buffer()
