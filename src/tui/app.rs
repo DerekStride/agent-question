@@ -950,11 +950,16 @@ impl App {
         }
     }
 
-    pub fn reload_from_store(&mut self, store: &Store, external_reload: bool) {
+    /// Returns true only when a fresh snapshot was applied.
+    pub fn reload_from_store(&mut self, store: &Store, external_reload: bool) -> bool {
         match store.snapshot() {
-            Ok((active, history)) => self.apply_snapshot(active, history, external_reload),
+            Ok((active, history)) => {
+                self.apply_snapshot(active, history, external_reload);
+                true
+            }
             Err(error) => {
                 self.set_toast(ToastKind::Error, format!("Failed to reload: {error}"));
+                false
             }
         }
     }

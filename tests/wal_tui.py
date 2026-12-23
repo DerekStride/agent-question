@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import signal
 import sqlite3
 import subprocess
 import tempfile
@@ -40,8 +41,28 @@ def exercise(mode):
             db.close()
             assert not Path(str(path) + "-wal").exists()
             ui.send("H")
-            subprocess.check_output(cli + ["ask", "--question", "After checkpoint?"])
+            pending = subprocess.check_output(cli + ["ask", "--question", "After checkpoint?"]).decode().strip()
             ui.expect("After checkpoint")
+            subprocess.check_output(cli + ["dismiss", pending])
+            ui.expect("No pending")
+            # Pause until the WAL commit is visible but the DB cannot be opened.
+            # chmod changes neither inode, mtime nor size, so recovery must retry
+            # the same signature without a new write or keyboard event.
+            db = sqlite3.connect(path)
+            db.execute("SELECT count(*) FROM requests").fetchone()
+            permissions = path.stat().st_mode & 0o777
+            ui.kill(signal.SIGSTOP)
+            os.waitpid(ui.pid, os.WUNTRACED)
+            try:
+                subprocess.check_output(cli + ["ask", "--question", "RecoverMe?"])
+                path.chmod(0)
+            finally:
+                ui.kill(signal.SIGCONT)
+            try:
+                ui.expect("Failed to reload")
+            finally:
+                path.chmod(permissions)
+            ui.expect("RecoverMe")
             ui.send("q")
             ui.expect(pexpect.EOF)
         finally:

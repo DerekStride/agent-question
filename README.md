@@ -122,6 +122,19 @@ agent-question answer --focused
 
 SQLite uses `questions.sqlite3` in the selected directory. The first queue operation initializes an empty database. The two backends do not import or synchronize data. Switch back with `agent-question --backend filesystem list` to see your original pending questions. Both stores are local and unencrypted.
 
+### Provision SQLite for WAL
+
+The CLI preserves the database journal mode. Fresh databases use SQLite’s default rollback journal. For the WAL deployment, initialize the queue and enable WAL once per database with the SQLite shell before starting the TUI or agent hosts. Use the same local directory for all clients.
+
+```bash
+export AGENT_QUESTION_BACKEND=sqlite
+export AGENT_QUESTION_DIR="$HOME/.local/state/agent-question"  # adjust for your queue
+agent-question list >/dev/null
+sqlite3 "$AGENT_QUESTION_DIR/questions.sqlite3" 'PRAGMA journal_mode=WAL;'
+```
+
+Confirm the command prints `wal`. This setting persists across connections. The directory must be writable for SQLite’s `-wal` and `-shm` files. Leave those files under SQLite’s control.
+
 `agent-question path --json` returns `dir` plus `active` and `history` for filesystem or `database` for SQLite. Selecting `http` fails with `HTTP backend not implemented` before accessing the queue or making any network request.
 
 Implementation details, schema invariants, test commands, and release notes are documented in [AGENTS.md](AGENTS.md).

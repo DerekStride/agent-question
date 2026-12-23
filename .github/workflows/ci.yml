@@ -8,6 +8,9 @@ on:
 jobs:
   extensions:
     name: OMP and Pi extensions
+    timeout-minutes: 20
+    env:
+      AGENT_QUESTION_TEST_BIN_DIR: ${{ github.workspace }}/target/debug
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -23,10 +26,30 @@ jobs:
         with:
           node-version: 24
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the CLI for integration tests
+        run: cargo build --locked
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install terminal test dependency
+        run: python3 -m pip install pexpect==4.9.0
+
+      - name: Test WAL refresh and retry in both terminal modes
+        timeout-minutes: 2
+        run: python3 tests/wal_tui.py
+
       - name: Test OMP adapter
+        timeout-minutes: 2
         run: bun run test:omp
 
       - name: Test Pi adapter
+        timeout-minutes: 2
         run: bun run test:pi
 
   rust:

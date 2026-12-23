@@ -156,9 +156,9 @@ pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Re
         while fs_rx.try_recv().is_ok() {}
 
         let current_sig = StoreSig::capture(store);
-        if current_sig != last_sig {
+        // Leave failed snapshots pending for the next poll, even without another write.
+        if current_sig != last_sig && app.reload_from_store(store, true) {
             last_sig = current_sig;
-            app.reload_from_store(store, true);
         }
     }
 
