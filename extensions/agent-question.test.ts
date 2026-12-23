@@ -340,7 +340,8 @@ if (process.env.AGENT_QUESTION_TEST_BIN_DIR) {
     process.env.PATH = `${process.env.AGENT_QUESTION_TEST_BIN_DIR}:${process.env.PATH}`;
     process.env.AGENT_QUESTION_BACKEND = "sqlite";
     const h = ompHarness("sqlite-omp");
-    execFileSync("agent-question", ["list"]);
+    const runCli = (args: string[]) => execFileSync("agent-question", args, { env: { ...process.env } });
+    runCli(["list"]);
     const { Database } = await import("bun:sqlite");
     const db = new Database(join(stateDir, "questions.sqlite3"));
     db.exec("PRAGMA journal_mode=WAL; SELECT count(*) FROM requests");
@@ -360,11 +361,11 @@ if (process.env.AGENT_QUESTION_TEST_BIN_DIR) {
           closed = true;
           await waitFor(() => !existsSync(wal));
         }
-        execFileSync("agent-question", ["answer", id, "--notes", "decision " + revision]);
+        runCli(["answer", id, "--notes", "decision " + revision]);
         await waitFor(() => h.sent.length === revision);
         expect(h.sent[revision - 1][0].details?.revision).toBe(revision);
       }
-      execFileSync("agent-question", ["ask", "--question", "Another request?"]);
+      runCli(["ask", "--question", "Another request?"]);
       await new Promise((resolve) => setTimeout(resolve, 350));
       expect(h.sent.length).toBe(3);
     } finally {
