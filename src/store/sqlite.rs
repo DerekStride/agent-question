@@ -90,16 +90,31 @@ impl Database {
         find(&self.open()?, id)
     }
 
-    pub(super) fn revise(
+    pub(super) fn answer(&self, id: &str, response: Response) -> Result<QuestionRequest> {
+        self.revise(id, Revision::Answer(response))
+    }
+
+    pub(super) fn dismiss(
         &self,
         id: &str,
-        apply: impl FnOnce(&mut QuestionRequest) -> Result<()>,
+        reason: Option<String>,
+        answered_by: Option<String>,
     ) -> Result<QuestionRequest> {
+        self.revise(
+            id,
+            Revision::Dismiss {
+                reason,
+                answered_by,
+            },
+        )
+    }
+
+    fn revise(&self, id: &str, revision: Revision) -> Result<QuestionRequest> {
         let mut conn = self.open()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (_, mut r) =
             find(&tx, id)?.with_context(|| format!("no question request found matching '{id}'"))?;
-        apply(&mut r)?;
+        revision.apply(&mut r)?;
         tx.execute(
             "UPDATE requests SET status=?1, revision=?2, response=?3, updated_at=?4, answered_at=?5,
             history_order=coalesce(history_order,(SELECT coalesce(max(history_order),0)+1 FROM requests))

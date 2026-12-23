@@ -375,6 +375,11 @@ export function formatAnswerMessage(
   return lines.join("\n");
 }
 
+function databaseSignature(path: string): string {
+  const main = fileSignature(path);
+  return main === "missing" ? main : main + "|" + fileSignature(path + "-wal");
+}
+
 function fileSignature(filePath: string): string {
   try {
     const stat = statSync(filePath);
@@ -718,7 +723,9 @@ export default function agentQuestionExtension(pi: ExtensionAPI): void {
       if (!paths || state.disposed || active !== state) return;
       attachWatcherIfPossible(state);
 
-      const historySig = fileSignature("database" in paths ? paths.database : paths.history);
+      const historySig = "database" in paths
+        ? databaseSignature(paths.database)
+        : fileSignature(paths.history);
       const activeSig = "database" in paths ? historySig : fileSignature(paths.active);
 
       const historyChanged = force || historySig !== state.lastHistorySig;
@@ -770,7 +777,8 @@ export default function agentQuestionExtension(pi: ExtensionAPI): void {
       context,
       () => {
         if (!state.disposed && active === state) {
-          void checkState(state, false);
+          // A checkpoint can reuse WAL space between polls. Reconcile from the CLI.
+          void checkState(state, !!state.paths && "database" in state.paths);
         }
       },
       POLL_INTERVAL_MS,

@@ -93,7 +93,7 @@ impl FileSig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StoreSig {
     Filesystem(FileSig, FileSig),
-    Sqlite(FileSig),
+    Sqlite(FileSig, FileSig),
 }
 
 impl StoreSig {
@@ -102,7 +102,14 @@ impl StoreSig {
             StorePaths::Filesystem {
                 active, history, ..
             } => Self::Filesystem(FileSig::capture(&active), FileSig::capture(&history)),
-            StorePaths::Sqlite { database, .. } => Self::Sqlite(FileSig::capture(&database)),
+            StorePaths::Sqlite { database, .. } => {
+                let mut wal = database.clone().into_os_string();
+                wal.push("-wal");
+                Self::Sqlite(
+                    FileSig::capture(&database),
+                    FileSig::capture(Path::new(&wal)),
+                )
+            }
         }
     }
 }
@@ -113,8 +120,9 @@ pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Re
     fs::create_dir_all(store.dir())
         .with_context(|| format!("creating state directory {}", store.dir().display()))?;
 
-    let mut app = App::from_store(store, initial_view)?;
+    // Sample before reading so a concurrent commit cannot become the baseline unseen.
     let mut last_sig = StoreSig::capture(store);
+    let mut app = App::from_store(store, initial_view)?;
 
     // Watch the state directory for external storage changes.
     let (fs_tx, fs_rx) = mpsc::channel::<()>();
@@ -137,14 +145,14 @@ pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Re
             if let Event::Key(key) = event::read().context("reading terminal event")? {
                 if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                     frontend.handle_key(&mut app, key, store);
-                    // Capture our own write signature so we don't treat local submissions as external edits.
-                    last_sig = StoreSig::capture(store);
+                    if matches!(last_sig, StoreSig::Filesystem(..)) {
+                        last_sig = StoreSig::capture(store);
+                    }
                 }
             }
         }
 
-        // Drain fs-watcher events; atomic rename changes inode + mtime, so comparing
-        // signatures catches every real write while ignoring .lock touches and our own writes.
+        // Poll both files even if the directory watcher missed a checkpoint or unlink.
         while fs_rx.try_recv().is_ok() {}
 
         let current_sig = StoreSig::capture(store);

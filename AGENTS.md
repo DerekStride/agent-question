@@ -38,7 +38,7 @@ State directory resolution order:
 
 The CLI chooses `--backend` over `AGENT_QUESTION_BACKEND` over `filesystem`. Both frontends and CLI handlers use `Store`. HTTP fails before storage access. Extensions inherit selection and watch the files reported by `path --json`.
 
-SQLite uses one `questions.sqlite3` per state directory with application ID 1095848276 and schema version 1. Initialize only an empty database inside an immediate transaction and reject unknown schemas. Each row holds one request with structured JSON fields for nested values. The first answer or dismissal assigns history order. Edits preserve that order. Read both views in one snapshot and acquire an immediate transaction before resolving IDs for edits or selecting rows for pruning. Use the default rollback journal so changes are visible on the database file.
+SQLite uses one `questions.sqlite3` per state directory with application ID 1095848276 and schema version 1. Initialize only an empty database inside an immediate transaction and reject unknown schemas. Each row holds one request with structured JSON fields for nested values. The first answer or dismissal assigns history order. Edits preserve that order. Read both views in one snapshot and acquire an immediate transaction before resolving IDs for edits or selecting rows for pruning. Watch both the main database and its WAL sidecar. Preserve the configured journal mode.
 
 Default filesystem layout
 - `active.jsonl` — pending `QuestionRequest` records (`status: "pending"`, `revision: 0`).
@@ -76,6 +76,8 @@ cargo test --all --locked --verbose
 bun run test:omp
 bun run test:pi
 ```
+
+Run `python3 tests/wal_tui.py` after a debug build on Unix with pexpect installed to test external WAL changes in both standalone frontends.
 
 To include real SQLite CLI delivery tests in both extension suites, run `cargo build --locked` and export `AGENT_QUESTION_TEST_BIN_DIR="$PWD/target/debug"` before the Bun commands.
 

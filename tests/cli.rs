@@ -495,9 +495,14 @@ fn selection_is_explicit_and_backends_are_isolated() {
 }
 
 #[test]
-fn sqlite_serializes_concurrent_edits() {
+fn local_backends_serialize_concurrent_edits() {
+    concurrent_edits("filesystem");
+    concurrent_edits("sqlite");
+}
+
+fn concurrent_edits(backend: &'static str) {
     let dir = TempDir::new().unwrap();
-    let run = commands_for("sqlite");
+    let run = commands_for(backend);
     let out = run(dir.path())
         .args(["ask", "--question", "Ready?"])
         .assert()
@@ -507,10 +512,15 @@ fn sqlite_serializes_concurrent_edits() {
         .trim();
     let mut revisions = thread::scope(|scope| {
         let edits: Vec<_> = (0..6)
-            .map(|_| {
-                scope.spawn(|| {
+            .map(|index| {
+                let dir = &dir;
+                scope.spawn(move || {
                     let result = run(dir.path())
-                        .args(["answer", id, "--notes", "ready", "--json"])
+                        .args(if index % 2 == 0 {
+                            ["answer", id, "--notes", "ready", "--json"]
+                        } else {
+                            ["dismiss", id, "--reason", "later", "--json"]
+                        })
                         .assert()
                         .success();
                     serde_json::from_slice::<Value>(&result.get_output().stdout).unwrap()

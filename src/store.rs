@@ -63,6 +63,50 @@ pub struct PruneReport {
     pub removed_ids: Vec<String>,
 }
 
+enum Revision {
+    Answer(Response),
+    Dismiss {
+        reason: Option<String>,
+        answered_by: Option<String>,
+    },
+}
+
+impl Revision {
+    fn apply(self, req: &mut QuestionRequest) -> Result<()> {
+        match self {
+            Self::Answer(response) => {
+                req.response = Some(req.validate_response(&response)?);
+                req.status = RequestStatus::Answered;
+            }
+            Self::Dismiss {
+                reason,
+                answered_by,
+            } => {
+                let clean = |s: String| (!s.trim().is_empty()).then(|| s.trim().to_owned());
+                req.status = RequestStatus::Dismissed;
+                req.response = Some(Response {
+                    answers: req
+                        .questions
+                        .iter()
+                        .map(|q| Answer {
+                            question_id: q.id.clone(),
+                            selected: vec![],
+                            notes: None,
+                            skipped: true,
+                        })
+                        .collect(),
+                    notes: reason.and_then(clean),
+                    answered_by: answered_by.and_then(clean),
+                });
+            }
+        }
+        req.revision = req.revision.checked_add(1).context("revision overflow")?;
+        req.updated_at = Utc::now();
+        req.answered_at.get_or_insert(req.updated_at);
+        Ok(())
+    }
+}
+
 /// Domain operations shared by CLI and embedded frontends.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -210,11 +254,10 @@ impl Store {
     }
 
     pub fn answer(&self, id: &str, response: Response) -> Result<QuestionRequest> {
-        self.revise(id, |req| {
-            req.response = Some(req.validate_response(&response)?);
-            req.status = RequestStatus::Answered;
-            Ok(())
-        })
+        if let Some(db) = &self.sqlite {
+            return db.answer(id, response);
+        }
+        self.revise_files(id, Revision::Answer(response))
     }
 
     pub fn dismiss(
@@ -223,42 +266,19 @@ impl Store {
         reason: Option<String>,
         answered_by: Option<String>,
     ) -> Result<QuestionRequest> {
-        let clean = |s: String| (!s.trim().is_empty()).then(|| s.trim().to_owned());
-        self.revise(id, |req| {
-            req.status = RequestStatus::Dismissed;
-            req.response = Some(Response {
-                answers: req
-                    .questions
-                    .iter()
-                    .map(|q| Answer {
-                        question_id: q.id.clone(),
-                        selected: vec![],
-                        notes: None,
-                        skipped: true,
-                    })
-                    .collect(),
-                notes: reason.and_then(clean),
-                answered_by: answered_by.and_then(clean),
-            });
-            Ok(())
-        })
+        if let Some(db) = &self.sqlite {
+            return db.dismiss(id, reason, answered_by);
+        }
+        self.revise_files(
+            id,
+            Revision::Dismiss {
+                reason,
+                answered_by,
+            },
+        )
     }
 
-    fn revise(
-        &self,
-        id: &str,
-        edit: impl FnOnce(&mut QuestionRequest) -> Result<()>,
-    ) -> Result<QuestionRequest> {
-        let apply = |req: &mut QuestionRequest| -> Result<()> {
-            edit(req)?;
-            req.revision = req.revision.checked_add(1).context("revision overflow")?;
-            req.updated_at = Utc::now();
-            req.answered_at.get_or_insert(req.updated_at);
-            Ok(())
-        };
-        if let Some(db) = &self.sqlite {
-            return db.revise(id, apply);
-        }
+    fn revise_files(&self, id: &str, revision: Revision) -> Result<QuestionRequest> {
         self.with_exclusive_lock(|| {
             let mut active = read_jsonl(&self.active_path())?;
             let mut history = read_jsonl(&self.history_path())?;
@@ -271,7 +291,7 @@ impl Store {
                 }
                 RecordLocation::History => &mut history[idx],
             };
-            apply(req)?;
+            revision.apply(req)?;
             let updated = req.clone();
             // Persist history first so interruption cannot lose an answer.
             write_jsonl_atomic(&self.history_path(), &history)?;
