@@ -1,6 +1,7 @@
+import { backends, deliverySpec } from "../tests/support/delivery.ts";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -336,41 +337,15 @@ describe("OMP agent-question extension", () => {
 });
 
 if (process.env.AGENT_QUESTION_TEST_BIN_DIR) {
-  test("real SQLite CLI delivers each revision once", async () => {
-    process.env.PATH = `${process.env.AGENT_QUESTION_TEST_BIN_DIR}:${process.env.PATH}`;
-    process.env.AGENT_QUESTION_BACKEND = "sqlite";
-    const h = ompHarness("sqlite-omp");
-    const runCli = (args: string[]) => execFileSync("agent-question", args, { env: { ...process.env } });
-    runCli(["list"]);
-    const { Database } = await import("bun:sqlite");
-    const db = new Database(join(stateDir, "questions.sqlite3"));
-    db.exec("PRAGMA journal_mode=WAL; SELECT count(*) FROM requests");
-    let closed = false;
-    h.emit("session_start");
-    try {
-      const result = await h.tools.get("ask")!.execute(
-        "sqlite", { questions: [{ id: "target", question: "Where to deploy?", options: ["staging", "production"] }] }, undefined, undefined, h.context,
-      );
-      const { id } = result.details.request as QuestionRequestRecord;
-      const wal = join(stateDir, "questions.sqlite3-wal");
-      await waitFor(() => existsSync(wal));
-      for (const revision of [1, 2, 3]) {
-        if (revision === 2) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        if (revision === 3) {
-          db.close();
-          closed = true;
-          await waitFor(() => !existsSync(wal));
-        }
-        runCli(["answer", id, "--notes", "decision " + revision]);
-        await waitFor(() => h.sent.length === revision);
-        expect(h.sent[revision - 1][0].details?.revision).toBe(revision);
-      }
-      runCli(["ask", "--question", "Another request?"]);
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      expect(h.sent.length).toBe(3);
-    } finally {
-      h.emit("session_shutdown");
-      if (!closed) db.close();
-    }
-  });
+  for (const backend of backends) {
+    test(`${backend}::real CLI delivers each revision once`, () =>
+      deliverySpec(
+        backend,
+        stateDir,
+        ompHarness,
+        async path => new (await import("bun:sqlite")).Database(path),
+        waitFor,
+      ),
+    );
+  }
 }

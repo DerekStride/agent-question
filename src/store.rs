@@ -673,10 +673,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn lifecycle_create_answer_edit_and_prune() {
+    backend_specs!(super::Store::new, super::Store::sqlite; lifecycle_create_answer_edit_and_prune);
+
+    fn lifecycle_create_answer_edit_and_prune(open: fn(std::path::PathBuf) -> Store) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().to_path_buf());
+        let store = open(dir.path().to_path_buf());
 
         let created = store.create(test_spec("First"), test_agent()).unwrap();
         assert_eq!(created.status, RequestStatus::Pending);

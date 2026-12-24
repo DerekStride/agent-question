@@ -1,3 +1,7 @@
+#[macro_use]
+#[path = "../src/test_backends.rs"]
+mod test_backends;
+
 use agent_question::{
     schema::RequestInput,
     store::Store,
@@ -11,16 +15,14 @@ use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
 use ratatui::{backend::TestBackend, layout::Rect, Terminal};
 use serde_json::json;
 
-#[test]
-fn focused_host() -> anyhow::Result<()> {
-    exercise(Focused, false, Store::new)?;
-    exercise(Focused, false, Store::sqlite)
+backend_specs!(super::Store::new, super::Store::sqlite; focused_host, inbox_host);
+
+fn focused_host(open: fn(std::path::PathBuf) -> Store) {
+    exercise(Focused, false, open).unwrap();
 }
 
-#[test]
-fn inbox_host() -> anyhow::Result<()> {
-    exercise(Inbox, true, Store::new)?;
-    exercise(Inbox, true, Store::sqlite)
+fn inbox_host(open: fn(std::path::PathBuf) -> Store) {
+    exercise(Inbox, true, open).unwrap();
 }
 
 fn exercise(

@@ -1,6 +1,7 @@
+import { backends, deliverySpec } from "../tests/support/delivery.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
@@ -535,43 +536,15 @@ test("Pi mutates Bash tool_call input in place to supply session identity withou
 });
 
 if (process.env.AGENT_QUESTION_TEST_BIN_DIR) {
-  test("real SQLite CLI delivers each revision once", async () => {
-    process.env.PATH = `${process.env.AGENT_QUESTION_TEST_BIN_DIR}:${process.env.PATH}`;
-    process.env.AGENT_QUESTION_BACKEND = "sqlite";
-    const h = harness({sessionId: "sqlite-pi", sessionFile: "/tmp/sqlite-pi.jsonl"});
-    execFileSync("agent-question", ["list"]);
-    const { DatabaseSync } = await import("node:sqlite");
-    const db = new DatabaseSync(join(stateDir, "questions.sqlite3"));
-    db.exec("PRAGMA journal_mode=WAL; SELECT count(*) FROM requests");
-    let closed = false;
-    h.emit("session_start");
-    try {
-      const result = await h.tools.get("ask")!.execute(
-        "sqlite", { questions: [{ id: "target", question: "Where to deploy?", options: ["staging", "production"] }] }, undefined, undefined, h.context,
-      );
-      const { id } = result.details.request as QuestionRequestRecord;
-      const wal = join(stateDir, "questions.sqlite3-wal");
-      await waitFor(() => existsSync(wal));
-      await waitFor(() => h.statuses.some(({ text }) => text?.includes("1 pending") === true));
-      execFileSync("agent-question", ["ask", "--session-id", "sqlite-pi", "--question", "External?"]);
-      await waitFor(() => h.statuses.some(({ text }) => text?.includes("2 pending") === true));
-      for (const revision of [1, 2, 3]) {
-        if (revision === 2) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        if (revision === 3) {
-          db.close();
-          closed = true;
-          await waitFor(() => !existsSync(wal));
-        }
-        execFileSync("agent-question", ["answer", id, "--notes", "decision " + revision]);
-        await waitFor(() => h.sent.length === revision);
-        assert.equal(h.sent[revision - 1][0].details?.revision, revision);
-      }
-      execFileSync("agent-question", ["ask", "--question", "Another request?"]);
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      assert.equal(h.sent.length, 3);
-    } finally {
-      h.emit("session_shutdown");
-      if (!closed) db.close();
-    }
-  });
+  for (const backend of backends) {
+    test(`${backend}::real CLI delivers each revision once`, () =>
+      deliverySpec(
+        backend,
+        stateDir,
+        sessionId => harness({ sessionId, sessionFile: "/tmp/delivery-pi.jsonl" }),
+        async path => new (await import("node:sqlite")).DatabaseSync(path),
+        waitFor,
+      ),
+    );
+  }
 }

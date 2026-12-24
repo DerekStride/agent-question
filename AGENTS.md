@@ -67,19 +67,27 @@ The filesystem backend writes a sibling temporary file, calls `sync_all`, and at
 
 ## Development
 
-CI runs:
+Run the same behavior specs as CI from the repo root with stable Rust, Node 24, Bun 1.3.14 and Python 3 with pexpect on Unix. Run as an ordinary user so the terminal read-failure test can deny access to its temporary files.
+
+```bash
+python3 -m pip install pexpect==4.9.0
+scripts/test-backend.sh filesystem
+scripts/test-backend.sh sqlite
+```
+
+Each command builds the locked CLI and selects named specs for the store, CLI, editor, embedded frontends, both host adapters and both standalone terminal modes. The Rust `backend_specs!` macro injects a constructor or CLI selector into each case. The real Pi and OMP tests share `tests/support/delivery.ts`. Every case uses a fresh queue. Only SQLite fixtures open WAL connections and exercise checkpoints. The filesystem fixtures check JSONL artifacts.
+
+CI runs the following once for formatting, linting, pure logic, default paths, selector precedence, isolation, schema rejection and host mocks. Leave `AGENT_QUESTION_TEST_BIN_DIR` unset for mocks alone.
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --all --locked --verbose
+cargo test --all --locked -- --skip filesystem:: --skip sqlite::
 bun run test:omp
 bun run test:pi
 ```
 
-Run `python3 tests/wal_tui.py` after a debug build on Unix with pexpect installed to test external WAL changes in both standalone frontends.
-
-To include real SQLite CLI delivery tests in both extension suites, run `cargo build --locked` and export `AGENT_QUESTION_TEST_BIN_DIR="$PWD/target/debug"` before the Bun commands.
+Unfiltered `cargo test --all --locked` still runs both Rust spec sets and all standalone tests.
 
 Smoke-test the CLI manual and local extension:
 

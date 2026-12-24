@@ -1,3 +1,7 @@
+#[macro_use]
+#[path = "../src/test_backends.rs"]
+mod test_backends;
+
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, thread, time::Duration};
 
 use assert_cmd::Command;
@@ -5,7 +9,7 @@ use predicates::prelude::*;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
-fn cmd_in(state_dir: &Path) -> Command {
+fn default_command(state_dir: &Path) -> Command {
     let mut cmd = Command::cargo_bin("agent-question").unwrap();
     cmd.env("AGENT_QUESTION_DIR", state_dir)
         .env_remove("AGENT_QUESTION_BACKEND")
@@ -17,18 +21,26 @@ fn cmd_in(state_dir: &Path) -> Command {
 
 fn commands_for(backend: &'static str) -> impl Fn(&Path) -> Command + Copy {
     move |dir| {
-        let mut cmd = cmd_in(dir);
+        let mut cmd = default_command(dir);
         cmd.env("AGENT_QUESTION_BACKEND", backend);
         cmd
     }
 }
 
-#[test]
-fn skill_flag_prints_manual_without_touching_state() {
+backend_specs!("filesystem", "sqlite";
+    skill_flag_prints_manual_without_touching_state,
+    integrates_with_agent_id_and_falls_back_to_session_id,
+    full_lifecycle_schema_validation_override_and_history_revision,
+    watch_wait_picks_up_asynchronous_answer,
+    dismiss_moves_pending_to_history,
+    local_backends_serialize_concurrent_edits,
+);
+
+fn skill_flag_prints_manual_without_touching_state(backend: &'static str) {
     let dir = TempDir::new().unwrap();
     let missing_state = dir.path().join("should-not-exist");
 
-    cmd_in(&missing_state)
+    commands_for(backend)(&missing_state)
         .arg("--skill")
         .assert()
         .success()
@@ -68,8 +80,8 @@ fn uses_xdg_state_home_by_default() {
     );
 }
 
-#[test]
-fn integrates_with_agent_id_and_falls_back_to_session_id() {
+fn integrates_with_agent_id_and_falls_back_to_session_id(backend: &'static str) {
+    let run = commands_for(backend);
     let dir = TempDir::new().unwrap();
     let state = dir.path().join("state");
     let fake_bin = dir.path().join("bin");
@@ -107,7 +119,7 @@ exit 1
     fs::set_permissions(&fake_agent_id, perms).unwrap();
 
     // With agent-id installed & session registered: enriched with slug, name, session_file, cwd.
-    let out = cmd_in(&state)
+    let out = run(&state)
         .env("PATH", format!("{}:/usr/bin:/bin", fake_bin.display()))
         .args([
             "ask",
@@ -135,7 +147,7 @@ exit 1
     // Without agent-id on PATH: cleanly falls back to session_id!
     let empty_bin = dir.path().join("empty-bin");
     fs::create_dir_all(&empty_bin).unwrap();
-    let fallback_out = cmd_in(&state)
+    let fallback_out = run(&state)
         .env("PATH", empty_bin.display().to_string())
         .args([
             "ask",
@@ -156,13 +168,7 @@ exit 1
     assert!(fallback["agent"].get("slug").is_none());
 }
 
-#[test]
-fn full_lifecycle_schema_validation_override_and_history_revision() {
-    full_lifecycle_schema_validation_override_and_history_revision_with("filesystem");
-    full_lifecycle_schema_validation_override_and_history_revision_with("sqlite");
-}
-
-fn full_lifecycle_schema_validation_override_and_history_revision_with(backend: &'static str) {
+fn full_lifecycle_schema_validation_override_and_history_revision(backend: &'static str) {
     let run = commands_for(backend);
     let dir = TempDir::new().unwrap();
     let state = dir.path().join("state");
@@ -212,6 +218,15 @@ fn full_lifecycle_schema_validation_override_and_history_revision_with(backend: 
     assert_eq!(created["status"], "pending");
     assert_eq!(created["revision"], 0);
     assert_eq!(created["metadata"]["pr"], 99);
+
+    assert_eq!(
+        state.join("questions.sqlite3").is_file(),
+        backend == "sqlite"
+    );
+    assert_eq!(
+        state.join("active.jsonl").is_file(),
+        backend == "filesystem"
+    );
 
     // Appears in active list, not in history.
     run(&state)
@@ -302,7 +317,7 @@ fn full_lifecycle_schema_validation_override_and_history_revision_with(backend: 
         2
     );
 
-    // Moved out of active.jsonl into history.jsonl!
+    // Moved from active to history.
     run(&state)
         .args(["list", "--json"])
         .assert()
@@ -350,13 +365,7 @@ fn full_lifecycle_schema_validation_override_and_history_revision_with(backend: 
         .stdout(predicate::str::contains("\"remaining_count\":0"));
 }
 
-#[test]
-fn watch_wait_picks_up_asynchronous_answer() {
-    watch_wait_picks_up_asynchronous_answer_with("filesystem");
-    watch_wait_picks_up_asynchronous_answer_with("sqlite");
-}
-
-fn watch_wait_picks_up_asynchronous_answer_with(backend: &'static str) {
+fn watch_wait_picks_up_asynchronous_answer(backend: &'static str) {
     let run = commands_for(backend);
     let dir = TempDir::new().unwrap();
     let state = dir.path().join("state");
@@ -413,13 +422,7 @@ fn watch_wait_picks_up_asynchronous_answer_with(backend: &'static str) {
     assert_eq!(watched["response"]["answers"][0]["notes"], "ship it");
 }
 
-#[test]
-fn dismiss_moves_pending_to_history() {
-    dismiss_moves_pending_to_history_with("filesystem");
-    dismiss_moves_pending_to_history_with("sqlite");
-}
-
-fn dismiss_moves_pending_to_history_with(backend: &'static str) {
+fn dismiss_moves_pending_to_history(backend: &'static str) {
     let run = commands_for(backend);
     let dir = TempDir::new().unwrap();
     let state = dir.path().join("state");
@@ -461,13 +464,13 @@ fn dismiss_moves_pending_to_history_with(backend: &'static str) {
 fn selection_is_explicit_and_backends_are_isolated() {
     let dir = TempDir::new().unwrap();
     let state = dir.path().join("queue");
-    cmd_in(&state)
+    default_command(&state)
         .args(["list", "--backend", "http"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("HTTP backend not implemented"));
     assert!(!state.exists());
-    cmd_in(&state)
+    default_command(&state)
         .args(["ask", "--question", "Default?"])
         .assert()
         .success();
@@ -480,9 +483,17 @@ fn selection_is_explicit_and_backends_are_isolated() {
     let db = state.join("questions.sqlite3");
     assert!(db.is_file());
     assert_eq!(fs::read(state.join("active.jsonl")).unwrap(), original);
-    let conn = rusqlite::Connection::open(&db).unwrap();
+}
+
+#[test]
+fn sqlite_rejects_newer_schema_without_modifying_it() {
+    let dir = TempDir::new().unwrap();
+    let state = dir.path();
+    let run = commands_for("sqlite");
+    run(state).arg("list").assert().success();
+    let conn = rusqlite::Connection::open(state.join("questions.sqlite3")).unwrap();
     conn.pragma_update(None, "user_version", 99).unwrap();
-    commands_for("sqlite")(&state)
+    run(state)
         .args(["ask", "--question", "Future?"])
         .assert()
         .failure()
@@ -494,13 +505,7 @@ fn selection_is_explicit_and_backends_are_isolated() {
     );
 }
 
-#[test]
-fn local_backends_serialize_concurrent_edits() {
-    concurrent_edits("filesystem");
-    concurrent_edits("sqlite");
-}
-
-fn concurrent_edits(backend: &'static str) {
+fn local_backends_serialize_concurrent_edits(backend: &'static str) {
     let dir = TempDir::new().unwrap();
     let run = commands_for(backend);
     let out = run(dir.path())
