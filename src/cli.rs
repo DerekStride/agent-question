@@ -24,7 +24,8 @@ use crate::{
     tui::{self, app::ViewMode},
 };
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Backend {
     Filesystem,
     Sqlite,
@@ -44,14 +45,17 @@ pub struct Cli {
     pub skill: bool,
 
     /// Select local storage (HTTP is reserved)
+    #[arg(long, global = true, value_enum, env = "AGENT_QUESTION_BACKEND")]
+    pub backend: Option<Backend>,
+
+    /// Exact database filename for the SQLite backend
     #[arg(
         long,
         global = true,
-        value_enum,
-        env = "AGENT_QUESTION_BACKEND",
-        default_value = "filesystem"
+        env = "AGENT_QUESTION_SQLITE_PATH",
+        value_name = "FILE"
     )]
-    pub backend: Backend,
+    pub sqlite_path: Option<PathBuf>,
 
     /// Override the state directory (default: $XDG_STATE_HOME/agent-question)
     #[arg(long, global = true, env = STATE_DIR_ENV, value_name = "PATH")]
@@ -363,6 +367,51 @@ pub struct PathArgs {
     pub json: bool,
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    backend: Option<Backend>,
+    #[serde(default)]
+    sqlite: SqliteConfig,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SqliteConfig {
+    path: Option<PathBuf>,
+}
+
+impl Config {
+    fn load() -> Result<Self> {
+        let variable = |key| {
+            std::env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let Some(root) =
+            variable("XDG_CONFIG_HOME").or_else(|| variable("HOME").map(|p| p.join(".config")))
+        else {
+            return Ok(Self::default());
+        };
+        let dir = root.join("agent-question");
+        let file = dir.join("config.toml");
+        let contents = match fs::read_to_string(&file) {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+        };
+        let mut config: Self = toml::from_str(&contents)
+            .with_context(|| format!("invalid config {}", file.display()))?;
+        if let Some(path) = &mut config.sqlite.path {
+            if path.as_os_str().is_empty() {
+                bail!("empty sqlite.path in {}", file.display());
+            }
+            *path = dir.join(&*path);
+        }
+        Ok(config)
+    }
+}
+
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
 
@@ -377,9 +426,17 @@ pub fn run() -> Result<()> {
         std::process::exit(2);
     };
 
-    let store = match cli.backend {
+    let config = Config::load()?;
+    let store = match cli
+        .backend
+        .or(config.backend)
+        .unwrap_or(Backend::Filesystem)
+    {
         Backend::Filesystem => Store::new(Store::resolve_dir(cli.dir)?),
-        Backend::Sqlite => Store::sqlite(Store::resolve_dir(cli.dir)?),
+        Backend::Sqlite => match cli.sqlite_path.or(config.sqlite.path) {
+            Some(path) => Store::sqlite_file(path)?,
+            None => Store::sqlite(Store::resolve_dir(cli.dir)?),
+        },
         Backend::Http => bail!("HTTP backend not implemented"),
     };
 

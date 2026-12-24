@@ -30,7 +30,8 @@ export async function deliverySpec(
   const cli = (args: string[]) => execFileSync("agent-question", args, { env: { ...process.env } });
   const session = "delivery-spec";
   const host = createHost(session);
-  const path = join(dir, "questions.sqlite3");
+  const path = join(dir, "shared", "tools.db");
+  if (backend === "sqlite") process.env.AGENT_QUESTION_SQLITE_PATH = path;
   const wal = path + "-wal";
   let db: Database | undefined;
   try {
@@ -38,7 +39,7 @@ export async function deliverySpec(
       cli(["list"]);
       assert.ok(existsSync(path));
       db = await openDatabase(path);
-      db.exec("PRAGMA journal_mode=WAL; SELECT count(*) FROM requests");
+      db.exec("SELECT count(*) FROM agent_question_requests");
     }
     host.emit("session_start");
     const result = await host.tools.get("ask")!.execute(

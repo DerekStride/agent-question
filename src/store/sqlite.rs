@@ -1,11 +1,12 @@
 use super::*;
-use rusqlite::{params, Connection, Params, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Params, TransactionBehavior};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub(super) struct Database(pub PathBuf);
 
 const SCHEMA: &str = "
-CREATE TABLE requests (
+CREATE TABLE agent_question_requests (
     id TEXT PRIMARY KEY NOT NULL,
     version INTEGER NOT NULL,
     subject TEXT NOT NULL,
@@ -23,47 +24,101 @@ CREATE TABLE requests (
     CHECK ((status='pending' AND revision=0 AND history_order IS NULL AND response IS NULL)
         OR (status!='pending' AND revision>0 AND history_order IS NOT NULL AND response IS NOT NULL))
 );
-PRAGMA application_id = 1095848276;
-PRAGMA user_version = 1;";
+";
+
+const AGTL: i64 = 0x4147544C;
+const TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Database {
     fn open(&self) -> Result<Connection> {
-        fs::create_dir_all(self.0.parent().unwrap())?;
+        fs::create_dir_all(self.0.parent().context("invalid database path")?)?;
         let mut conn = Connection::open(&self.0)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        if conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 0 {
+        conn.busy_timeout(TIMEOUT)?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        // SQLite can return BUSY immediately when concurrent openers upgrade
+        // the journal. Retry only setup, never replay a domain operation.
+        let start = Instant::now();
+        loop {
+            match self.prepare(&mut conn) {
+                Ok(()) => return Ok(conn),
+                Err(err)
+                    if start.elapsed() < TIMEOUT
+                        && err
+                            .downcast_ref::<rusqlite::Error>()
+                            .and_then(|e| e.sqlite_error_code())
+                            == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| format!("opening {}", self.0.display()))
+                }
+            }
+        }
+    }
+
+    fn prepare(&self, conn: &mut Connection) -> Result<()> {
+        // Do not take the writer lock for ordinary reads.
+        let ready = {
+            let tx = conn.transaction()?;
+            Self::initialized(&tx)?
+        };
+        if !ready {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // Another process may have initialized the database while we waited.
-            let empty: bool = tx.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)
-                    AND application_id=0 AND user_version=0
-                 FROM pragma_application_id, pragma_user_version",
-                [],
-                |r| r.get(0),
-            )?;
-            if empty {
+            if !Self::initialized(&tx)? {
+                tx.pragma_update(None, "application_id", AGTL)?;
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS agent_tools_schema_versions (
+                    tool TEXT PRIMARY KEY NOT NULL,
+                    version INTEGER NOT NULL CHECK (version >= 1)
+                );",
+                )?;
                 tx.execute_batch(SCHEMA)?;
+                tx.execute(
+                    "INSERT INTO agent_tools_schema_versions(tool, version) VALUES ('agent-question', 1)",
+                    [],
+                )?;
             }
             tx.commit()?;
         }
-        let valid: bool = conn.query_row(
-            "SELECT application_id=1095848276 AND user_version=1
-             FROM pragma_application_id, pragma_user_version",
-            [],
-            |r| r.get(0),
-        )?;
-        if !valid {
-            bail!(
-                "unrecognized database or unsupported schema at {}",
-                self.0.display()
-            );
+        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            bail!("SQLite WAL required, got {mode}");
         }
-        Ok(conn)
+        Ok(())
+    }
+
+    fn initialized(conn: &Connection) -> Result<bool> {
+        let (id, global, empty, versions): (i64, i64, bool, bool) = conn.query_row(
+            "SELECT application_id,user_version,NOT EXISTS(SELECT 1 FROM sqlite_schema),
+             EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agent_tools_schema_versions')
+             FROM pragma_application_id,pragma_user_version",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        if global != 0 || (id != AGTL && !(id == 0 && empty)) {
+            bail!("foreign or experimental SQLite database; choose a new --sqlite-path or explicitly export and import your data");
+        }
+        if !versions {
+            return Ok(false);
+        }
+        let version: Option<i64> = conn
+            .query_row(
+                "SELECT version FROM agent_tools_schema_versions WHERE tool='agent-question'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match version {
+            None => Ok(false),
+            Some(1) => Ok(true),
+            Some(v) => bail!("unsupported schema version {v} for agent-question"),
+        }
     }
 
     pub(super) fn create(&self, r: QuestionRequest) -> Result<QuestionRequest> {
         self.open()?.execute(
-            "INSERT INTO requests
+            "INSERT INTO agent_question_requests
             (id,version,subject,context,agent,questions,metadata,created_at,updated_at,status,revision)
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?8,'pending',0)",
             params![
@@ -116,8 +171,8 @@ impl Database {
             find(&tx, id)?.with_context(|| format!("no question request found matching '{id}'"))?;
         revision.apply(&mut r)?;
         tx.execute(
-            "UPDATE requests SET status=?1, revision=?2, response=?3, updated_at=?4, answered_at=?5,
-            history_order=coalesce(history_order,(SELECT coalesce(max(history_order),0)+1 FROM requests))
+            "UPDATE agent_question_requests SET status=?1, revision=?2, response=?3, updated_at=?4, answered_at=?5,
+            history_order=coalesce(history_order,(SELECT coalesce(max(history_order),0)+1 FROM agent_question_requests))
             WHERE id=?6",
             params![
                 r.status.as_str(), r.revision, serde_json::to_string(&r.response)?,
@@ -133,8 +188,9 @@ impl Database {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (kept, removed) = partition_prune(list(&tx, false)?, filter);
         if !dry_run {
-            let mut delete =
-                tx.prepare("DELETE FROM requests WHERE id=? AND history_order IS NOT NULL")?;
+            let mut delete = tx.prepare(
+                "DELETE FROM agent_question_requests WHERE id=? AND history_order IS NOT NULL",
+            )?;
             for r in &removed {
                 delete.execute([&r.id])?;
             }
@@ -181,7 +237,7 @@ fn find(conn: &Connection, id: &str) -> Result<Option<(RecordLocation, QuestionR
 }
 
 fn read(conn: &Connection, clause: &str, args: impl Params) -> Result<Vec<QuestionRequest>> {
-    let mut stmt = conn.prepare(&format!("SELECT * FROM requests {clause}"))?;
+    let mut stmt = conn.prepare(&format!("SELECT * FROM agent_question_requests {clause}"))?;
     let mut rows = stmt.query(args)?;
     let mut result = Vec::new();
     while let Some(row) = rows.next()? {

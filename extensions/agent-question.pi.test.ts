@@ -31,6 +31,8 @@ const ENV_KEYS = [
   "PATH",
   "AGENT_QUESTION_BACKEND",
   "AGENT_QUESTION_DIR",
+  "AGENT_QUESTION_SQLITE_PATH",
+  "XDG_CONFIG_HOME",
   "AGENT_QUESTION_SESSION_ID",
   "AGENT_QUESTION_SESSION_FILE",
   "AGENT_QUESTION_TEST_DIR",
@@ -225,6 +227,8 @@ beforeEach(() => {
   writeFakeCli(root);
   process.env.PATH = `${root}:${process.env.PATH ?? "/usr/bin:/bin"}`;
   process.env.AGENT_QUESTION_DIR = stateDir;
+  delete process.env.AGENT_QUESTION_SQLITE_PATH;
+  process.env.XDG_CONFIG_HOME = join(root, "config");
   process.env.AGENT_QUESTION_TEST_DIR = stateDir;
   delete process.env.AGENT_QUESTION_SESSION_ID;
   delete process.env.AGENT_QUESTION_SESSION_FILE;

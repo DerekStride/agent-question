@@ -14,6 +14,8 @@ import pexpect
 
 def exercise(backend, mode):
     with tempfile.TemporaryDirectory() as directory:
+        os.environ["XDG_CONFIG_HOME"] = directory
+        os.environ.pop("AGENT_QUESTION_SQLITE_PATH", None)
         cli = ["target/debug/agent-question", "--dir", directory, "--backend", backend]
         subprocess.check_output(cli + ["list"])
         path = Path(directory) / ("questions.sqlite3" if backend == "sqlite" else "active.jsonl")
@@ -21,14 +23,14 @@ def exercise(backend, mode):
         if backend == "sqlite":
             assert path.is_file()
             db = sqlite3.connect(path)
-            db.execute("PRAGMA journal_mode=WAL")
+            assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         ui = pexpect.spawn(cli[0], cli[1:] + ["answer"] + mode,
                            dimensions=(45, 150), timeout=5,
                            env=dict(os.environ, TERM="xterm-256color"))
         try:
             ui.expect("No pending")
             if db:
-                db.execute("SELECT count(*) FROM requests").fetchone()
+                db.execute("SELECT count(*) FROM agent_question_requests").fetchone()
                 original = path.stat().st_mtime_ns
             request = subprocess.check_output(
                 cli + ["ask", "--question", "Ready?"]
@@ -61,7 +63,7 @@ def exercise(backend, mode):
             # the same signature without a new write or keyboard event.
             if db:
                 db = sqlite3.connect(path)
-                db.execute("SELECT count(*) FROM requests").fetchone()
+                db.execute("SELECT count(*) FROM agent_question_requests").fetchone()
             permissions = path.stat().st_mode & 0o777
             ui.kill(signal.SIGSTOP)
             os.waitpid(ui.pid, os.WUNTRACED)

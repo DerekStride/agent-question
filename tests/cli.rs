@@ -12,6 +12,8 @@ use tempfile::TempDir;
 fn default_command(state_dir: &Path) -> Command {
     let mut cmd = Command::cargo_bin("agent-question").unwrap();
     cmd.env("AGENT_QUESTION_DIR", state_dir)
+        .env("XDG_CONFIG_HOME", state_dir.join("config"))
+        .env_remove("AGENT_QUESTION_SQLITE_PATH")
         .env_remove("AGENT_QUESTION_BACKEND")
         .env_remove("AGENT_QUESTION_SESSION_ID")
         .env_remove("AGENT_QUESTION_SESSION_FILE")
@@ -59,6 +61,8 @@ fn uses_xdg_state_home_by_default() {
         .unwrap()
         .env_remove("AGENT_QUESTION_BACKEND")
         .env_remove("AGENT_QUESTION_DIR")
+        .env_remove("AGENT_QUESTION_SQLITE_PATH")
+        .env("XDG_CONFIG_HOME", dir.path())
         .env("XDG_STATE_HOME", &xdg_state)
         .args(["path", "--json"])
         .assert()
@@ -492,15 +496,23 @@ fn sqlite_rejects_newer_schema_without_modifying_it() {
     let run = commands_for("sqlite");
     run(state).arg("list").assert().success();
     let conn = rusqlite::Connection::open(state.join("questions.sqlite3")).unwrap();
-    conn.pragma_update(None, "user_version", 99).unwrap();
+    conn.execute(
+        "UPDATE agent_tools_schema_versions SET version=99 WHERE tool='agent-question'",
+        [],
+    )
+    .unwrap();
     run(state)
         .args(["ask", "--question", "Future?"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("unsupported schema"));
     assert_eq!(
-        conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
+        conn.query_row(
+            "SELECT version FROM agent_tools_schema_versions WHERE tool='agent-question'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
         99
     );
 }
@@ -542,4 +554,167 @@ fn local_backends_serialize_concurrent_edits(backend: &'static str) {
     });
     revisions.sort();
     assert_eq!(revisions, [1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn config_and_path_precedence_do_not_select_or_create_unwanted_storage() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let config = root.join("agent-question");
+    fs::create_dir(&config).unwrap();
+    let file = config.join("config.toml");
+    let run = || {
+        let mut c = default_command(&root.join("unused"));
+        c.current_dir(root).env("XDG_CONFIG_HOME", root);
+        c
+    };
+    fs::write(&file, "backend='sqlite'\n[sqlite]\npath='nested/shared.db'").unwrap();
+    run()
+        .args(["--backend", "http", "list"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("HTTP backend not implemented"));
+    run()
+        .args(["--backend", "filesystem", "list"])
+        .assert()
+        .success();
+    assert!(!config.join("nested").exists());
+    run()
+        .env("AGENT_QUESTION_BACKEND", "http")
+        .arg("list")
+        .assert()
+        .failure();
+    run()
+        .env("AGENT_QUESTION_BACKEND", "filesystem")
+        .env("AGENT_QUESTION_SQLITE_PATH", "env.db")
+        .args(["list", "--backend", "sqlite", "--sqlite-path", "flag.db"])
+        .assert()
+        .success();
+    assert!(root.join("flag.db").is_file());
+    assert!(!root.join("env.db").exists());
+    run()
+        .env("AGENT_QUESTION_SQLITE_PATH", "env.db")
+        .arg("list")
+        .assert()
+        .success();
+    assert!(root.join("env.db").is_file());
+    assert!(!config.join("nested").exists());
+    run()
+        .args(["ask", "--question", "Shared?"])
+        .assert()
+        .success();
+    let db = config.join("nested/shared.db");
+    assert!(db.is_file());
+    run()
+        .args(["path", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(db.to_str().unwrap()));
+    assert!(!root.join("unused/questions.sqlite3").exists());
+    fs::write(&file, "backend = [").unwrap();
+    run()
+        .arg("list")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid config"));
+    fs::write(&file, "[sqlite]\npath='ignored.db'").unwrap();
+    run()
+        .args(["ask", "--question", "Default?"])
+        .assert()
+        .success();
+    assert!(root.join("unused/active.jsonl").is_file());
+    assert!(!config.join("ignored.db").exists());
+}
+
+#[test]
+fn rejects_foreign_untagged_and_experimental_databases_before_wal() {
+    for setup in [
+        "PRAGMA application_id=123",
+        "CREATE TABLE other(x)",
+        "PRAGMA application_id=1095848276; PRAGMA user_version=1",
+    ] {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("questions.sqlite3");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(setup)
+            .unwrap();
+        let before = fs::read(&db).unwrap();
+        commands_for("sqlite")(dir.path())
+            .arg("list")
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("choose a new --sqlite-path"));
+        assert_eq!(fs::read(&db).unwrap(), before);
+        assert!(!dir.path().join("questions.sqlite3-wal").exists());
+    }
+}
+
+#[test]
+fn shared_file_preserves_peer_rows_in_both_orders_and_concurrently() {
+    for order in ["peer-first", "question-first", "concurrent"] {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("shared.db");
+        let peer = || {
+            let mut conn = rusqlite::Connection::open(&db).unwrap();
+            conn.busy_timeout(Duration::from_secs(15)).unwrap();
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            let id: i64 = tx
+                .query_row("PRAGMA application_id", [], |r| r.get(0))
+                .unwrap();
+            if id == 0 {
+                tx.execute_batch("PRAGMA application_id=0x4147544C")
+                    .unwrap();
+            } else {
+                assert_eq!(id, 0x4147544C);
+            }
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS agent_tools_schema_versions (
+                tool TEXT PRIMARY KEY NOT NULL,version INTEGER NOT NULL CHECK(version>=1));
+                INSERT INTO agent_tools_schema_versions VALUES ('sq',777);
+                CREATE TABLE sq_fixture(value TEXT);
+                INSERT INTO sq_fixture VALUES ('unchanged');",
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        };
+        let ask = || {
+            commands_for("sqlite")(dir.path())
+                .env("AGENT_QUESTION_SQLITE_PATH", &db)
+                .args(["ask", "--question", "Ready?"])
+                .assert()
+                .success();
+        };
+        match order {
+            "peer-first" => {
+                peer();
+                ask();
+            }
+            "question-first" => {
+                ask();
+                peer();
+            }
+            _ => thread::scope(|scope| {
+                scope.spawn(peer);
+                scope.spawn(ask);
+            }),
+        }
+        ask();
+        let conn = rusqlite::Connection::open(db).unwrap();
+        let ok: bool = conn
+            .query_row(
+                "SELECT application_id=0x4147544C AND user_version=0
+            AND journal_mode='wal' AND (SELECT count(*) FROM agent_question_requests)=2
+            AND (SELECT value FROM sq_fixture)='unchanged'
+            AND (SELECT version FROM agent_tools_schema_versions WHERE tool='sq')=777
+            AND (SELECT version FROM agent_tools_schema_versions WHERE tool='agent-question')=1
+            FROM pragma_application_id,pragma_user_version,pragma_journal_mode",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(ok, "{order}");
+    }
 }

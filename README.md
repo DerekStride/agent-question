@@ -101,7 +101,14 @@ agent-question prune --keep 100
 
 ## Storage location
 
-The CLI uses `--backend` first, then `AGENT_QUESTION_BACKEND`, then `filesystem`. Both local backends resolve the queue directory in this order: `--dir`, `AGENT_QUESTION_DIR`, `$XDG_STATE_HOME/agent-question`, `$HOME/.local/state/agent-question`. There is no config file. Use a separate directory per project if you want independent queues.
+Settings resolve independently, from left to right.
+
+| Setting | Flag | Environment | TOML | Default |
+| --- | --- | --- | --- | --- |
+| Backend | `--backend` | `AGENT_QUESTION_BACKEND` | `backend` | `filesystem` |
+| Database file | `--sqlite-path` | `AGENT_QUESTION_SQLITE_PATH` | `sqlite.path` | `questions.sqlite3` under the state directory |
+
+The state directory comes from `--dir`, `AGENT_QUESTION_DIR`, `$XDG_STATE_HOME/agent-question`, or `$HOME/.local/state/agent-question`, in that order. An explicit database filename bypasses this directory for SQLite. Setting a filename alone leaves the backend unchanged.
 
 The default filesystem layout is
 
@@ -120,20 +127,21 @@ agent-question ask --question "Which target?"
 agent-question answer --focused
 ```
 
-SQLite uses `questions.sqlite3` in the selected directory. The first queue operation initializes an empty database. The two backends do not import or synchronize data. Switch back with `agent-question --backend filesystem list` to see your original pending questions. Both stores are local and unencrypted.
+### Share a local SQLite file
 
-### Provision SQLite for WAL
+The optional config lives at `$XDG_CONFIG_HOME/agent-question/config.toml` or `$HOME/.config/agent-question/config.toml`. Invalid TOML or unknown settings cause an error. For example, use the same absolute filename in each participating tool's config.
 
-The CLI preserves the database journal mode. Fresh databases use SQLite’s default rollback journal. For the WAL deployment, initialize the queue and enable WAL once per database with the SQLite shell before starting the TUI or agent hosts. Use the same local directory for all clients.
-
-```bash
-export AGENT_QUESTION_BACKEND=sqlite
-export AGENT_QUESTION_DIR="$HOME/.local/state/agent-question"  # adjust for your queue
-agent-question list >/dev/null
-sqlite3 "$AGENT_QUESTION_DIR/questions.sqlite3" 'PRAGMA journal_mode=WAL;'
+```toml
+backend = "sqlite"
+[sqlite]
+path = "/absolute/path/agent-tools.sqlite3"
 ```
 
-Confirm the command prints `wal`. This setting persists across connections. The directory must be writable for SQLite’s `-wal` and `-shm` files. Leave those files under SQLite’s control.
+Relative config paths start at the config directory. Relative flags and environment paths start at the working directory. Use an absolute path when the extension and terminal run from different directories.
+
+Agent Question can share the file with SQ, Agent Mail and Agent ID in any combination. Each tool owns its tables and migrations. The first queue operation initializes the Agent Question schema and enables WAL automatically. Use writable local storage on one machine, including room for SQLite’s `-wal` and `-shm` files. Network mounts and multi-machine sharing are unsupported.
+
+The CLI refuses foreign databases, nonempty untagged databases and earlier experimental formats. Choose a new filename and keep the original for deliberate export and import. There is no automatic migration or synchronization with JSONL. Both stores are unencrypted. Use `agent-question --backend filesystem list` to see the original filesystem queue.
 
 `agent-question path --json` returns `dir` plus `active` and `history` for filesystem or `database` for SQLite. Selecting `http` fails with `HTTP backend not implemented` before accessing the queue or making any network request.
 

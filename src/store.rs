@@ -143,6 +143,18 @@ impl Store {
         }
     }
 
+    /// Watch the directory containing the explicitly selected database.
+    pub fn sqlite_file(path: PathBuf) -> Result<Self> {
+        if path.file_name().is_none() {
+            bail!("SQLite path must name a database file");
+        }
+        let path = env::current_dir()?.join(path);
+        Ok(Self {
+            dir: path.parent().unwrap().to_owned(),
+            sqlite: Some(sqlite::Database(path)),
+        })
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }

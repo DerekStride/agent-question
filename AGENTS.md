@@ -36,9 +36,9 @@ State directory resolution order:
 2. `$XDG_STATE_HOME/agent-question` (when non-empty)
 3. `$HOME/.local/state/agent-question`
 
-The CLI chooses `--backend` over `AGENT_QUESTION_BACKEND` over `filesystem`. Both frontends and CLI handlers use `Store`. HTTP fails before storage access. Extensions inherit selection and watch the files reported by `path --json`.
+The CLI chooses `--backend` over `AGENT_QUESTION_BACKEND` over TOML `backend` over `filesystem`. Explicit `--sqlite-path`, `AGENT_QUESTION_SQLITE_PATH` or TOML `sqlite.path` selects the actual filename in that order. Both frontends and CLI handlers use `Store`. HTTP fails before storage access. Extensions inherit selection and watch the files reported by `path --json`.
 
-SQLite uses one `questions.sqlite3` per state directory with application ID 1095848276 and schema version 1. Initialize only an empty database inside an immediate transaction and reject unknown schemas. Each row holds one request with structured JSON fields for nested values. The first answer or dismissal assigns history order. Edits preserve that order. Read both views in one snapshot and acquire an immediate transaction before resolving IDs for edits or selecting rows for pruning. Watch both the main database and its WAL sidecar. Preserve the configured journal mode.
+The private SQLite default is `questions.sqlite3`. Shared files use agent-tools application ID `0x4147544C` and global user_version zero. Validate ownership and recheck under an immediate transaction before creating `agent_question_requests` and the `agent-question` version 1 row of `agent_tools_schema_versions`. Never migrate peer rows or tables. Enable and verify WAL after commit. Use a 15-second busy timeout and foreign keys on every connection. Each row holds one request with structured JSON fields for nested values. The first answer or dismissal assigns history order. Edits preserve that order. Read both views in one snapshot and acquire an immediate transaction before resolving IDs for edits or selecting rows for pruning. Watch both the main database and its WAL sidecar.
 
 Default filesystem layout
 - `active.jsonl` — pending `QuestionRequest` records (`status: "pending"`, `revision: 0`).
