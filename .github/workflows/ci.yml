@@ -99,4 +99,5 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --all --locked -- --skip filesystem:: --skip sqlite::
+        run: |
+          cargo test --all --locked -- --skip filesystem:: --skip sqlite::
