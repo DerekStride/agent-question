@@ -950,7 +950,7 @@ impl App {
         }
     }
 
-    /// Returns true only when a fresh snapshot was applied.
+    /// Returns true only after applying a complete snapshot.
     pub fn reload_from_store(&mut self, store: &Store, external_reload: bool) -> bool {
         match store.snapshot() {
             Ok((active, history)) => {

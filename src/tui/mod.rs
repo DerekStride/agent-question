@@ -97,6 +97,13 @@ enum StoreSig {
 }
 
 impl StoreSig {
+    fn refresh(&mut self, store: &Store, app: &mut App) {
+        let observed = Self::capture(store);
+        if observed != *self && app.reload_from_store(store, true) {
+            *self = observed;
+        }
+    }
+
     fn capture(store: &Store) -> Self {
         match store.paths() {
             StorePaths::Filesystem {
@@ -120,7 +127,7 @@ pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Re
     fs::create_dir_all(store.dir())
         .with_context(|| format!("creating state directory {}", store.dir().display()))?;
 
-    // Sample before reading so a concurrent commit cannot become the baseline unseen.
+    // Sample before reading so a concurrent write cannot be acknowledged unseen.
     let mut last_sig = StoreSig::capture(store);
     let mut app = App::from_store(store, initial_view)?;
 
@@ -145,21 +152,13 @@ pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Re
             if let Event::Key(key) = event::read().context("reading terminal event")? {
                 if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                     frontend.handle_key(&mut app, key, store);
-                    if matches!(last_sig, StoreSig::Filesystem(..)) {
-                        last_sig = StoreSig::capture(store);
-                    }
                 }
             }
         }
 
-        // Poll both files even if the directory watcher missed a checkpoint or unlink.
+        // A key may coincide with an external write, even on local submission.
         while fs_rx.try_recv().is_ok() {}
-
-        let current_sig = StoreSig::capture(store);
-        // Leave failed snapshots pending for the next poll, even without another write.
-        if current_sig != last_sig && app.reload_from_store(store, true) {
-            last_sig = current_sig;
-        }
+        last_sig.refresh(store, &mut app);
     }
 
     Ok(())
@@ -188,4 +187,27 @@ fn display_path(path: &Path) -> String {
         }
     }
     rendered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_snapshot_keeps_previous_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        let mut app = App::from_store(&store, ViewMode::Active).unwrap();
+        let mut applied = StoreSig::capture(&store);
+        let before = applied.clone();
+        fs::write(dir.path().join("active.jsonl"), "").unwrap();
+        let lock = dir.path().join(".lock");
+        let _socket = std::os::unix::net::UnixListener::bind(&lock).unwrap();
+        applied.refresh(&store, &mut app);
+        assert_eq!(applied, before);
+        assert_ne!(applied, StoreSig::capture(&store));
+        fs::remove_file(lock).unwrap();
+        applied.refresh(&store, &mut app);
+        assert_eq!(applied, StoreSig::capture(&store));
+    }
 }
