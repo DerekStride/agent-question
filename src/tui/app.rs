@@ -288,6 +288,17 @@ pub struct App {
 }
 
 impl App {
+    /// Load queue state without starting a terminal, watcher or event loop.
+    pub fn from_store(store: &Store, initial_view: ViewMode) -> anyhow::Result<Self> {
+        let (active, history) = store.snapshot()?;
+        Ok(Self::new(
+            active,
+            history,
+            initial_view,
+            super::display_path(store.dir()),
+        ))
+    }
+
     pub fn new(
         active: Vec<QuestionRequest>,
         history: Vec<QuestionRequest>,
@@ -939,11 +950,16 @@ impl App {
         }
     }
 
-    pub fn reload_from_store(&mut self, store: &Store, external_reload: bool) {
+    /// Returns true only after applying a complete snapshot.
+    pub fn reload_from_store(&mut self, store: &Store, external_reload: bool) -> bool {
         match store.snapshot() {
-            Ok((active, history)) => self.apply_snapshot(active, history, external_reload),
+            Ok((active, history)) => {
+                self.apply_snapshot(active, history, external_reload);
+                true
+            }
             Err(error) => {
                 self.set_toast(ToastKind::Error, format!("Failed to reload: {error}"));
+                false
             }
         }
     }

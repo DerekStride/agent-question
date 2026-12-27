@@ -15,7 +15,7 @@ Use `agent-question` when a coding agent needs a decision, clarification, or pre
 | Command | Purpose |
 |---|---|
 | `agent-question ask` | Queue a new pending question request in `active.jsonl` |
-| `agent-question answer` | Launch the interactive TUI over `active.jsonl` and `history.jsonl` (add `--history` to open History) |
+| `agent-question answer` | Launch the interactive TUI over `active.jsonl` and `history.jsonl` (add `--history` to open History, `--focused` to hide the sidebar, or both) |
 | `agent-question answer <ID>` | Answer a pending request or revise an answered history entry non-interactively |
 | `agent-question list` | List pending requests (`--history` for history, `--all` for both) |
 | `agent-question show <ID>` | Show one request by full ID or unambiguous prefix (4+ chars) |

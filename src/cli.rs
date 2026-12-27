@@ -157,6 +157,10 @@ pub struct AnswerArgs {
     #[arg(value_name = "ID")]
     pub id: Option<String>,
 
+    /// Show one request at a time without a queue sidebar (J/K switch requests)
+    #[arg(long, conflicts_with = "id")]
+    pub focused: bool,
+
     /// Start the interactive TUI on the History view instead of Active
     #[arg(long)]
     pub history: bool,
@@ -498,7 +502,11 @@ fn cmd_answer(store: &Store, args: &AnswerArgs) -> Result<()> {
         } else {
             ViewMode::Active
         };
-        return tui::run(store, initial_view);
+        return if args.focused {
+            tui::run(store, initial_view, tui::Focused)
+        } else {
+            tui::run(store, initial_view, tui::Inbox)
+        };
     };
 
     if !args.has_non_interactive_flags() {

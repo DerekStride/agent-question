@@ -16,9 +16,11 @@
 | `src/store.rs` | `XDG_STATE_HOME` path resolution, `flock` serialization, atomic JSONL rewrites, revision transitions, and pruning |
 | `src/cli.rs` | Clap command definitions and CLI subcommand handlers |
 | `src/skill.rs` | Canonical usage manual printed by `agent-question --skill` |
-| `src/tui/app.rs` | Pure, testable TUI state machine (Active/History views, drafts, reload preservation) |
+| `src/tui/app.rs` | Shared TUI state and store-backed input handling (Active/History views, drafts, reload preservation) |
 | `src/tui/ui.rs` | Ratatui rendering (empty state, two-pane workspace, notes editor, modals) |
-| `src/tui/mod.rs` | Terminal lifecycle guard, `notify` watcher, and event loop |
+| `src/tui/ui/{inbox,focused}.rs` | Inbox and single-request frontends using the shared editor |
+| `tests/embedded.rs` | External host driving both frontends in a bounded Ratatui area |
+| `src/tui/mod.rs` | Frontend interface, terminal lifecycle guard, `notify` watcher, and event loop |
 | `extensions/agent-question.ts` | Pi/OMP `ask` tool registration and async answer / history-revision delivery |
 | `extensions/lib/host.ts` | Pi/OMP capability detection, timers, status badge, and Bash identity injection |
 | `tests/cli.rs` | End-to-end Rust CLI and storage integration tests |

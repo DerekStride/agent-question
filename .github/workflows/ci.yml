@@ -61,3 +61,6 @@ jobs:
 
       - name: Run tests
         run: cargo test --all --locked --verbose
+
+      - name: Check terminal reload during input
+        run: python3 tests/tui_reload.py target/debug/agent-question

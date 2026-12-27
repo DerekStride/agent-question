@@ -1,5 +1,13 @@
+//! Embed the question UI with [App::from_store] and [Frontend::render].
+//! Route key presses to [Frontend::handle_key] and call [App::reload_from_store]
+//! with `true` when another process changes the queue. The host decides
+//! whether to honor [App::should_quit] or stop on its own completion event.
+//! [run] provides the standalone terminal and watcher loop.
+
 pub mod app;
 pub mod ui;
+
+pub use ui::{Focused, Inbox};
 
 use std::{
     fs, io,
@@ -9,19 +17,25 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use crossterm::{
-    event::{self, Event, KeyEventKind},
+    event::{self, Event, KeyEvent, KeyEventKind},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use notify::{Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
-use ratatui::{backend::CrosstermBackend, Terminal};
+use ratatui::{backend::CrosstermBackend, layout::Rect, Frame, Terminal};
 
 use crate::{
     store::Store,
     tui::app::{App, ViewMode},
 };
+
+/// A question screen that can be hosted without starting the standalone loop.
+pub trait Frontend {
+    fn handle_key(&self, app: &mut App, key: KeyEvent, store: &Store);
+    fn render(&self, frame: &mut Frame, area: Rect, app: &App, now: DateTime<Utc>);
+}
 
 struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<io::Stdout>>,
@@ -83,6 +97,13 @@ struct StoreSig {
 }
 
 impl StoreSig {
+    fn refresh(&mut self, store: &Store, app: &mut App) {
+        let observed = Self::capture(store);
+        if observed != *self && app.reload_from_store(store, true) {
+            *self = observed;
+        }
+    }
+
     fn capture(store: &Store) -> Self {
         Self {
             active: FileSig::capture(&store.active_path()),
@@ -92,15 +113,14 @@ impl StoreSig {
 }
 
 /// Launch the interactive TUI over `active.jsonl` and `history.jsonl`.
-pub fn run(store: &Store, initial_view: ViewMode) -> Result<()> {
+pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Result<()> {
     // Ensure state directory exists so the filesystem watcher can attach immediately.
     fs::create_dir_all(store.dir())
         .with_context(|| format!("creating state directory {}", store.dir().display()))?;
 
-    let (active, history) = store.snapshot()?;
-    let display_dir = display_path(store.dir());
-    let mut app = App::new(active, history, initial_view, display_dir);
+    // Sample before reading so a concurrent write cannot be acknowledged unseen.
     let mut last_sig = StoreSig::capture(store);
+    let mut app = App::from_store(store, initial_view)?;
 
     // Watch the state directory for external JSONL changes.
     let (fs_tx, fs_rx) = mpsc::channel::<()>();
@@ -111,7 +131,7 @@ pub fn run(store: &Store, initial_view: ViewMode) -> Result<()> {
     loop {
         guard
             .terminal
-            .draw(|frame| ui::render(frame, &app, Utc::now()))
+            .draw(|frame| frontend.render(frame, frame.area(), &app, Utc::now()))
             .context("drawing TUI frame")?;
 
         if app.should_quit {
@@ -122,22 +142,14 @@ pub fn run(store: &Store, initial_view: ViewMode) -> Result<()> {
         if event::poll(Duration::from_millis(150)).context("polling terminal events")? {
             if let Event::Key(key) = event::read().context("reading terminal event")? {
                 if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-                    app.handle_key(key, store);
-                    // Capture our own write signature so we don't treat local submissions as external edits.
-                    last_sig = StoreSig::capture(store);
+                    frontend.handle_key(&mut app, key, store);
                 }
             }
         }
 
-        // Drain fs-watcher events; atomic rename changes inode + mtime, so comparing
-        // signatures catches every real write while ignoring .lock touches and our own writes.
+        // A key may coincide with an external write, even on local submission.
         while fs_rx.try_recv().is_ok() {}
-
-        let current_sig = StoreSig::capture(store);
-        if current_sig != last_sig {
-            last_sig = current_sig;
-            app.reload_from_store(store, true);
-        }
+        last_sig.refresh(store, &mut app);
     }
 
     Ok(())
@@ -166,4 +178,27 @@ fn display_path(path: &Path) -> String {
         }
     }
     rendered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_snapshot_keeps_previous_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        let mut app = App::from_store(&store, ViewMode::Active).unwrap();
+        let mut applied = StoreSig::capture(&store);
+        let before = applied.clone();
+        fs::write(store.active_path(), "").unwrap();
+        let lock = dir.path().join(".lock");
+        let _socket = std::os::unix::net::UnixListener::bind(&lock).unwrap();
+        applied.refresh(&store, &mut app);
+        assert_eq!(applied, before);
+        assert_ne!(applied, StoreSig::capture(&store));
+        fs::remove_file(lock).unwrap();
+        applied.refresh(&store, &mut app);
+        assert_eq!(applied, StoreSig::capture(&store));
+    }
 }
