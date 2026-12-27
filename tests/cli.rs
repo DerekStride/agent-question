@@ -609,7 +609,9 @@ fn config_and_path_precedence_do_not_select_or_create_unwanted_storage() {
         .args(["path", "--json"])
         .assert()
         .success()
-        .stdout(predicate::str::contains(db.to_str().unwrap()));
+        .stdout(predicate::str::contains(
+            db.canonicalize().unwrap().to_str().unwrap(),
+        ));
     assert!(!root.join("unused/questions.sqlite3").exists());
     fs::write(&file, "backend = [").unwrap();
     run()
@@ -716,5 +718,147 @@ fn shared_file_preserves_peer_rows_in_both_orders_and_concurrently() {
             )
             .unwrap();
         assert!(ok, "{order}");
+    }
+}
+
+#[test]
+fn sqlite_accepts_only_zero_byte_untagged_files() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("questions.sqlite3");
+    let run = commands_for("sqlite");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE tmp(x); DROP TABLE tmp;")
+        .unwrap();
+    let allocated = fs::read(&db).unwrap();
+    assert!(!allocated.is_empty());
+    run(dir.path())
+        .arg("list")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("allocated untagged"));
+    assert_eq!(fs::read(&db).unwrap(), allocated);
+
+    let empty = dir.path().join("empty");
+    fs::write(&empty, []).unwrap();
+    run(dir.path())
+        .arg("--sqlite-path")
+        .arg(&empty)
+        .arg("list")
+        .assert()
+        .success();
+    assert!(fs::metadata(empty).unwrap().len() > 0);
+}
+
+#[test]
+fn sqlite_resolves_linked_parents_and_rejects_file_links() {
+    use std::os::unix::fs::symlink;
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let actual = root.join("real");
+    fs::create_dir(&actual).unwrap();
+    symlink(&actual, root.join("alias")).unwrap();
+    let run = commands_for("sqlite");
+    let file = root.join("alias/exact.db");
+    run(root)
+        .arg("--sqlite-path")
+        .arg(&file)
+        .arg("list")
+        .assert()
+        .success();
+    run(root)
+        .arg("--sqlite-path")
+        .arg(&file)
+        .args(["path", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            file.canonicalize().unwrap().to_str().unwrap(),
+        ));
+    let before = fs::read(&file).unwrap();
+    symlink(&file, root.join("questions.sqlite3")).unwrap();
+    run(root)
+        .args(["ask", "--question", "No?"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("symlink"));
+    assert_eq!(fs::read(file).unwrap(), before);
+    symlink(root.join("missing"), root.join("dangling")).unwrap();
+    run(root)
+        .arg("--sqlite-path")
+        .arg(root.join("dangling"))
+        .arg("list")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("symlink"));
+    assert!(!root.join("missing").exists());
+}
+
+#[test]
+fn sqlite_waiting_ask_rechecks_version_after_writer_lock() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    commands_for("sqlite")(root).arg("list").assert().success();
+    let db = rusqlite::Connection::open(root.join("questions.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE; UPDATE agent_tools_schema_versions SET version=2 WHERE tool='agent-question'").unwrap();
+    let mut ask = std::process::Command::new(env!("CARGO_BIN_EXE_agent-question"))
+        .env("XDG_CONFIG_HOME", root)
+        .env_remove("AGENT_QUESTION_SQLITE_PATH")
+        .arg("--dir")
+        .arg(root)
+        .args(["--backend", "sqlite", "ask", "--question", "Blocked?"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(400));
+    assert!(ask.try_wait().unwrap().is_none());
+    db.execute_batch("COMMIT").unwrap();
+    let result = ask.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unsupported schema version 2"));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM agent_question_requests", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn sqlite_xdg_defaults_and_home_fallback() {
+    for base in ["", "relative", "absolute"] {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let xdg = if base == "absolute" {
+            home.join("xdg")
+        } else {
+            base.into()
+        };
+        let config = if xdg.is_absolute() {
+            xdg.clone()
+        } else {
+            home.join(".config")
+        }
+        .join("agent-question");
+        let state = if xdg.is_absolute() {
+            xdg.clone()
+        } else {
+            home.join(".local/state")
+        }
+        .join("agent-question");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("config.toml"), "backend='sqlite'").unwrap();
+        default_command(&home)
+            .current_dir(&home)
+            .env_remove("AGENT_QUESTION_DIR")
+            .env("HOME", &home)
+            .env("XDG_STATE_HOME", &xdg)
+            .env("XDG_CONFIG_HOME", &xdg)
+            .arg("list")
+            .assert()
+            .success();
+        assert!(state.join("questions.sqlite3").is_file(), "{base}");
+        assert!(!home.join("relative").exists());
     }
 }

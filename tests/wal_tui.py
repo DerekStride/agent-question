@@ -16,9 +16,19 @@ def exercise(backend, mode):
     with tempfile.TemporaryDirectory() as directory:
         os.environ["XDG_CONFIG_HOME"] = directory
         os.environ.pop("AGENT_QUESTION_SQLITE_PATH", None)
-        cli = ["target/debug/agent-question", "--dir", directory, "--backend", backend]
+        os.environ.pop("AGENT_QUESTION_BACKEND", None)
+        cli = ["target/debug/agent-question", "--dir", directory]
+        path = Path(directory) / "active.jsonl"
+        if backend == "sqlite":
+            root = Path(directory)
+            (root / "shared").mkdir()
+            (root / "alias").symlink_to(root / "shared", target_is_directory=True)
+            (root / "agent-question").mkdir()
+            (root / "agent-question/config.toml").write_text(
+                'backend="sqlite"\n[sqlite]\npath="../alias/tools.db"'
+            )
+            path = root / "shared/tools.db"
         subprocess.check_output(cli + ["list"])
-        path = Path(directory) / ("questions.sqlite3" if backend == "sqlite" else "active.jsonl")
         db = None
         if backend == "sqlite":
             assert path.is_file()

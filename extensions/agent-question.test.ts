@@ -350,6 +350,7 @@ if (process.env.AGENT_QUESTION_TEST_BIN_DIR) {
         async path => new (await import("bun:sqlite")).Database(path),
         waitFor,
       ),
+      35_000,
     );
   }
 }

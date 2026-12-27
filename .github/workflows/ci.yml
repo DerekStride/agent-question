@@ -101,3 +101,21 @@ jobs:
       - name: Run tests
         run: |
           cargo test --all --locked -- --skip filesystem:: --skip sqlite::
+
+  macos-paths:
+    name: macOS SQLite paths and WAL
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check SQLite paths, ownership and transaction guards
+        run: cargo test --locked --test cli sqlite_
+      - name: Exercise both terminal modes through a linked parent
+        timeout-minutes: 3
+        run: |
+          python3 -m pip install pexpect==4.9.0
+          python3 tests/wal_tui.py --backend sqlite

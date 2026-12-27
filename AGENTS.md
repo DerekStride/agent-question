@@ -38,7 +38,17 @@ State directory resolution order:
 
 The CLI chooses `--backend` over `AGENT_QUESTION_BACKEND` over TOML `backend` over `filesystem`. Explicit `--sqlite-path`, `AGENT_QUESTION_SQLITE_PATH` or TOML `sqlite.path` selects the actual filename in that order. Both frontends and CLI handlers use `Store`. HTTP fails before storage access. Extensions inherit selection and watch the files reported by `path --json`.
 
-The private SQLite default is `questions.sqlite3`. Shared files use agent-tools application ID `0x4147544C` and global user_version zero. Validate ownership and recheck under an immediate transaction before creating `agent_question_requests` and the `agent-question` version 1 row of `agent_tools_schema_versions`. Never migrate peer rows or tables. Enable and verify WAL after commit. Use a 15-second busy timeout and foreign keys on every connection. Each row holds one request with structured JSON fields for nested values. The first answer or dismissal assigns history order. Edits preserve that order. Read both views in one snapshot and acquire an immediate transaction before resolving IDs for edits or selecting rows for pruning. Watch both the main database and its WAL sidecar.
+### Question operation contract
+
+- Create a validated pending request at revision zero. List pending in insertion order and history in first-answer or first-dismissal order. Edits retain their history position. A combined snapshot reads both views consistently, pending first. Filters preserve order and limits take the first matches.
+- Find uses case-insensitive exact IDs first, then unique prefixes of at least four characters. Missing IDs return no match. Ambiguous prefixes and empty queries are errors. Mutating a missing request fails.
+- Answer and dismiss each resolve the current request and apply one validated transition under the writer lock. They accept pending and historical requests. There is no expected-revision precondition. Concurrent successful edits serialize, each increments the latest revision once, and the last committed response wins. Preserve the first answer timestamp. Invalid responses leave the request unchanged.
+- Prune only history. Apply the time cutoff before retaining the newest updates, breaking ties in favor of later history entries. Dry runs report the selection without deleting records. Preserve surviving order.
+- SQLite commits each mutation atomically. Filesystem operations serialize cooperating processes and atomically replace individual files. A crash between history and active writes can leave a duplicate. A future remote adapter must execute domain mutations on the server and report errors without blindly replaying uncertain writes. HTTP remains unimplemented.
+
+### Shared SQLite protocol
+
+See the [shared-file design](https://chatgpt.com/space/page_f3293ebc374c8191ac2efd9f22193a8b). The private default is `questions.sqlite3`. Use the canonical parent and exact filename, reject final symlinks, and watch the database plus its WAL. Only new or zero-byte untagged databases with no schema or version can be claimed. Validate the agent-tools application ID `0x4147544C` and global `user_version=0`. Under an immediate transaction, recheck ownership and initialize `agent_question_requests` and the `agent-question` version 1 row in `agent_tools_schema_versions` together. Never migrate peer rows or tables. Enable and verify WAL after commit. Use a 15-second busy timeout and foreign keys on every connection. Revalidate the component version inside each operation snapshot, after obtaining the immediate lock for writes.
 
 Default filesystem layout
 - `active.jsonl` — pending `QuestionRequest` records (`status: "pending"`, `revision: 0`).

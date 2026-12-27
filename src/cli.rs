@@ -388,8 +388,13 @@ impl Config {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
-        let Some(root) =
-            variable("XDG_CONFIG_HOME").or_else(|| variable("HOME").map(|p| p.join(".config")))
+        let Some(root) = variable("XDG_CONFIG_HOME")
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                variable("HOME")
+                    .filter(|p| p.is_absolute())
+                    .map(|p| p.join(".config"))
+            })
         else {
             return Ok(Self::default());
         };
@@ -435,7 +440,7 @@ pub fn run() -> Result<()> {
         Backend::Filesystem => Store::new(Store::resolve_dir(cli.dir)?),
         Backend::Sqlite => match cli.sqlite_path.or(config.sqlite.path) {
             Some(path) => Store::sqlite_file(path)?,
-            None => Store::sqlite(Store::resolve_dir(cli.dir)?),
+            None => Store::sqlite_file(Store::resolve_dir(cli.dir)?.join("questions.sqlite3"))?,
         },
         Backend::Http => bail!("HTTP backend not implemented"),
     };

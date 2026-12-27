@@ -108,7 +108,7 @@ Settings resolve independently, from left to right.
 | Backend | `--backend` | `AGENT_QUESTION_BACKEND` | `backend` | `filesystem` |
 | Database file | `--sqlite-path` | `AGENT_QUESTION_SQLITE_PATH` | `sqlite.path` | `questions.sqlite3` under the state directory |
 
-The state directory comes from `--dir`, `AGENT_QUESTION_DIR`, `$XDG_STATE_HOME/agent-question`, or `$HOME/.local/state/agent-question`, in that order. An explicit database filename bypasses this directory for SQLite. Setting a filename alone leaves the backend unchanged.
+Empty or relative XDG base paths are ignored. Fallback paths require an absolute `HOME`. The state directory comes from `--dir`, `AGENT_QUESTION_DIR`, `$XDG_STATE_HOME/agent-question`, or `$HOME/.local/state/agent-question`, in that order. An explicit database filename bypasses this directory for SQLite. Setting a filename alone leaves the backend unchanged.
 
 The default filesystem layout is
 
@@ -137,13 +137,15 @@ backend = "sqlite"
 path = "/absolute/path/agent-tools.sqlite3"
 ```
 
-Relative config paths start at the config directory. Relative flags and environment paths start at the working directory. Use an absolute path when the extension and terminal run from different directories.
+Relative config paths start at the config directory. Relative flags and environment paths start at the working directory. Use an absolute path when the extension and terminal run from different directories. Parent directories may be symlinks (including macOS `/var`). Use the actual database filename, as a symlink at the final component is rejected. The CLI reports the resolved parent so the frontends and extensions watch the same WAL as SQLite.
 
 Agent Question can share the file with SQ, Agent Mail and Agent ID in any combination. Each tool owns its tables and migrations. The first queue operation initializes the Agent Question schema and enables WAL automatically. Use writable local storage on one machine, including room for SQLite’s `-wal` and `-shm` files. Network mounts and multi-machine sharing are unsupported.
 
-The CLI refuses foreign databases, nonempty untagged databases and earlier experimental formats. Choose a new filename and keep the original for deliberate export and import. There is no automatic migration or synchronization with JSONL. Both stores are unencrypted. Use `agent-question --backend filesystem list` to see the original filesystem queue.
+The CLI adopts only new or zero-byte untagged files. It refuses foreign databases, allocated untagged files (even with no tables) and earlier experimental formats. Choose a new filename and keep the original for deliberate export and import. There is no automatic migration or synchronization with JSONL. Both stores are unencrypted. Use `agent-question --backend filesystem list` to see the original filesystem queue.
 
 `agent-question path --json` returns `dir` plus `active` and `history` for filesystem or `database` for SQLite. Selecting `http` fails with `HTTP backend not implemented` before accessing the queue or making any network request.
+
+The Pi and OMP adapters allow 20 seconds per CLI call, including SQLite’s 15-second busy wait. Cancellation remains available. If a call times out, check the queue before retrying to avoid a duplicate request.
 
 Implementation details, schema invariants, test commands, and release notes are documented in [AGENTS.md](AGENTS.md).
 

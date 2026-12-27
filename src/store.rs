@@ -120,7 +120,9 @@ impl Store {
             path
         } else if let Some(path) = non_empty_env_path(STATE_DIR_ENV) {
             path
-        } else if let Some(xdg_state) = non_empty_env_path("XDG_STATE_HOME") {
+        } else if let Some(xdg_state) =
+            non_empty_env_path("XDG_STATE_HOME").filter(|p| p.is_absolute())
+        {
             xdg_state.join("agent-question")
         } else {
             home_dir()?
@@ -148,7 +150,7 @@ impl Store {
         if path.file_name().is_none() {
             bail!("SQLite path must name a database file");
         }
-        let path = env::current_dir()?.join(path);
+        let path = sqlite::resolve_path(&path)?;
         Ok(Self {
             dir: path.parent().unwrap().to_owned(),
             sqlite: Some(sqlite::Database(path)),
@@ -636,7 +638,8 @@ fn home_dir() -> Result<PathBuf> {
     env::var_os("HOME")
         .filter(|val| !val.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| anyhow!("HOME is not set; set AGENT_QUESTION_DIR or XDG_STATE_HOME"))
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| anyhow!("HOME must be absolute; set AGENT_QUESTION_DIR or XDG_STATE_HOME"))
 }
 
 #[cfg(test)]

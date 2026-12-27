@@ -15,7 +15,8 @@ export const DELIVERED_ENTRY_TYPE = "dev.derekstride.agent-question.delivered";
 export const ANSWER_MESSAGE_TYPE = "agent-question-answer";
 const POLL_INTERVAL_MS = 2_000;
 const WATCH_DEBOUNCE_MS = 50;
-const CLI_TIMEOUT_MS = 10_000;
+// Allow SQLite’s 15-second busy wait plus startup and response handling.
+const CLI_TIMEOUT_MS = 20_000;
 
 export type QuestionKind = "single_select" | "multi_select" | "free_text";
 
