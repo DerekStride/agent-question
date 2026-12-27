@@ -1,3 +1,7 @@
+#[macro_use]
+#[path = "../src/test_backends.rs"]
+mod test_backends;
+
 use agent_question::{
     schema::RequestInput,
     store::Store,
@@ -11,19 +15,23 @@ use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
 use ratatui::{backend::TestBackend, layout::Rect, Terminal};
 use serde_json::json;
 
-#[test]
-fn focused_host() -> anyhow::Result<()> {
-    exercise(Focused, false)
+backend_specs!(super::Store::new, super::Store::sqlite; focused_host, inbox_host);
+
+fn focused_host(open: fn(std::path::PathBuf) -> Store) {
+    exercise(Focused, false, open).unwrap();
 }
 
-#[test]
-fn inbox_host() -> anyhow::Result<()> {
-    exercise(Inbox, true)
+fn inbox_host(open: fn(std::path::PathBuf) -> Store) {
+    exercise(Inbox, true, open).unwrap();
 }
 
-fn exercise(screen: impl Frontend, sidebar: bool) -> anyhow::Result<()> {
+fn exercise(
+    screen: impl Frontend,
+    sidebar: bool,
+    open: fn(std::path::PathBuf) -> Store,
+) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = Store::new(dir.path().into());
+    let store = open(dir.path().into());
     let mut app = App::from_store(&store, ViewMode::Active)?;
     let input: RequestInput = serde_json::from_value(json!({
         "questions": [{"id":"mode", "kind":"single_select", "prompt":"Which mode?", "options":["Fast","Safe"]}]

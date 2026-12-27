@@ -49,7 +49,7 @@ agent-question answer
 ```
 
 - Uses the Dracula **Alucard** (light) palette with Vim-first navigation: `j`/`k` move up and down, `Space` toggles options, `n` edits notes, `h`/`l` navigate across question tabs into the final **Submit** summary screen (where `Enter` submits), and `h` from the first question backs out to the queue list while preserving all draft progress.
-- Watches `active.jsonl` and `history.jsonl` live and reloads external changes without discarding in-progress drafts.
+- Watches the selected queue live and reloads external changes without discarding in-progress drafts.
 - Displays a clean empty screen when all pending questions have been answered.
 - Press `H` (or launch `agent-question answer --history`) to browse answered questions and modify any answer—saving bumps the revision so waiting agents receive the updated response automatically.
 - On any single-select or multi-select question, you can choose predefined options, attach extra notes alongside them, or skip the options completely and supply free-form notes instead.
@@ -58,7 +58,7 @@ agent-question answer
 
 Run `agent-question answer --focused` to open the oldest pending request without a sidebar. Use `J` and `K` to cycle through requests without losing drafts. Within a request, `Tab` advances through individual questions to Submit. Press `Enter` there to save. Going back from the first question or pressing `Esc` in normal mode keeps you in the editor.
 
-After submission the next pending request appears, or the screen waits for new questions. Press `H` to switch to History, or start with `agent-question answer --focused --history` for the most recently updated entry. Use the same controls to revise an answer. Press `?` for help or `q` to quit. Both interfaces use the same files.
+After submission the next pending request appears, or the screen waits for new questions. Press `H` to switch to History, or start with `agent-question answer --focused --history` for the most recently updated entry. Use the same controls to revise an answer. Press `?` for help or `q` to quit. Both interfaces use the same backend selection.
 
 ## Use it from the shell
 
@@ -101,7 +101,16 @@ agent-question prune --keep 100
 
 ## Storage location
 
-Questions are stored under `XDG_STATE_HOME` by default:
+Settings resolve independently, from left to right.
+
+| Setting | Flag | Environment | TOML | Default |
+| --- | --- | --- | --- | --- |
+| Backend | `--backend` | `AGENT_QUESTION_BACKEND` | `backend` | `filesystem` |
+| Database file | `--sqlite-path` | `AGENT_QUESTION_SQLITE_PATH` | `sqlite.path` | `questions.sqlite3` under the state directory |
+
+Empty or relative XDG base paths are ignored. Fallback paths require an absolute `HOME`. The state directory comes from `--dir`, `AGENT_QUESTION_DIR`, `$XDG_STATE_HOME/agent-question`, or `$HOME/.local/state/agent-question`, in that order. An explicit database filename bypasses this directory for SQLite. Setting a filename alone leaves the backend unchanged.
+
+The default filesystem layout is
 
 ```text
 ~/.local/state/agent-question/
@@ -109,7 +118,34 @@ Questions are stored under `XDG_STATE_HOME` by default:
 └── history.jsonl   # answered & dismissed log (editable and prunable)
 ```
 
-Set `AGENT_QUESTION_DIR` (or pass `--dir <PATH>`) to override the state directory.
+To try SQLite, set the same environment in the shell launching Pi or OMP and in the shell running the TUI. Both extensions inherit these variables when they call the CLI. Restart the host when switching queues.
+
+```bash
+export AGENT_QUESTION_BACKEND=sqlite
+agent-question path --json
+agent-question ask --question "Which target?"
+agent-question answer --focused
+```
+
+### Share a local SQLite file
+
+The optional config lives at `$XDG_CONFIG_HOME/agent-question/config.toml` or `$HOME/.config/agent-question/config.toml`. Invalid TOML or unknown settings cause an error. For example, use the same absolute filename in each participating tool's config.
+
+```toml
+backend = "sqlite"
+[sqlite]
+path = "/absolute/path/agent-tools.sqlite3"
+```
+
+Relative config paths start at the config directory. Relative flags and environment paths start at the working directory. Use an absolute path when the extension and terminal run from different directories. Parent directories may be symlinks (including macOS `/var`). Use the actual database filename, as a symlink at the final component is rejected. The CLI reports the resolved parent so the frontends and extensions watch the same WAL as SQLite.
+
+Agent Question can share the file with SQ, Agent Mail and Agent ID in any combination. Each tool owns its tables and migrations. The first queue operation initializes the Agent Question schema and enables WAL automatically. Use writable local storage on one machine, including room for SQLite’s `-wal` and `-shm` files. Network mounts and multi-machine sharing are unsupported.
+
+The CLI adopts only new or zero-byte untagged files. It refuses foreign databases, allocated untagged files (even with no tables) and earlier experimental formats. Choose a new filename and keep the original for deliberate export and import. There is no automatic migration or synchronization with JSONL. Both stores are unencrypted. Use `agent-question --backend filesystem list` to see the original filesystem queue.
+
+`agent-question path --json` returns `dir` plus `active` and `history` for filesystem or `database` for SQLite. Selecting `http` fails with `HTTP backend not implemented` before accessing the queue or making any network request.
+
+The Pi and OMP adapters allow 20 seconds per CLI call, including SQLite’s 15-second busy wait. Cancellation remains available. If a call times out, check the queue before retrying to avoid a duplicate request.
 
 Implementation details, schema invariants, test commands, and release notes are documented in [AGENTS.md](AGENTS.md).
 

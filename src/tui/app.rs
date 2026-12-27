@@ -987,9 +987,14 @@ mod tests {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
     }
 
-    fn make_store() -> (tempfile::TempDir, Store) {
+    backend_specs!(super::Store::new, super::Store::sqlite;
+        vim_hl_navigation_notes_and_submit_only_from_submit_screen,
+        reload_preserves_in_progress_draft_when_new_question_arrives,
+    );
+
+    fn make_store(open: fn(std::path::PathBuf) -> Store) -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::new(dir.path().to_path_buf());
+        let store = open(dir.path().to_path_buf());
         (dir, store)
     }
 
@@ -1061,9 +1066,10 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn vim_hl_navigation_notes_and_submit_only_from_submit_screen() {
-        let (_dir, store) = make_store();
+    fn vim_hl_navigation_notes_and_submit_only_from_submit_screen(
+        open: fn(std::path::PathBuf) -> Store,
+    ) {
+        let (_dir, store) = make_store(open);
         let req1 = create_sample(&store, "Release plan");
         let _req2 = create_sample(&store, "Second request");
         let (active, history) = store.snapshot().unwrap();
@@ -1158,9 +1164,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reload_preserves_in_progress_draft_when_new_question_arrives() {
-        let (_dir, store) = make_store();
+    fn reload_preserves_in_progress_draft_when_new_question_arrives(
+        open: fn(std::path::PathBuf) -> Store,
+    ) {
+        let (_dir, store) = make_store(open);
         let req1 = create_sample(&store, "First");
         let (active, history) = store.snapshot().unwrap();
         let mut app = App::new(active, history, ViewMode::Active, "~/.local/state".into());

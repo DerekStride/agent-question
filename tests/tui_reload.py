@@ -26,7 +26,9 @@ class TerminalReload(unittest.TestCase):
     def test_external_ask_during_input(self):
         for flags in ([], ["--focused"]):
             with self.subTest(flags=flags), tempfile.TemporaryDirectory() as state:
-                command = [binary, "--dir", state]
+                os.environ["XDG_CONFIG_HOME"] = state
+                os.environ.pop("AGENT_QUESTION_SQLITE_PATH", None)
+                command = [binary, "--dir", state, "--backend", backend]
                 master, slave = pty.openpty()
                 try:
                     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
@@ -54,4 +56,5 @@ class TerminalReload(unittest.TestCase):
 
 if __name__ == "__main__":
     binary = sys.argv.pop(1)
+    backend = sys.argv.pop(1) if len(sys.argv) > 1 else "filesystem"
     unittest.main()

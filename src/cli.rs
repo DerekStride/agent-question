@@ -20,21 +20,42 @@ use crate::{
         SelectedOption,
     },
     skill,
-    store::{parse_duration, PruneFilter, Store, STATE_DIR_ENV},
+    store::{parse_duration, PruneFilter, Store, StorePaths, STATE_DIR_ENV},
     tui::{self, app::ViewMode},
 };
+
+#[derive(Debug, Clone, Copy, ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    Filesystem,
+    Sqlite,
+    Http,
+}
 
 #[derive(Debug, Parser)]
 #[command(
     name = "agent-question",
     version,
     about = "Asynchronous human-in-the-loop question queue, TUI, and agent extension",
-    long_about = "agent-question stores coding-agent questions in persistent XDG state JSONL files, lets humans answer or revise them via a TUI or CLI, and feeds answers back to agent sessions asynchronously."
+    long_about = "agent-question stores coding-agent questions in persistent local storage, lets humans answer or revise them via a TUI or CLI, and feeds answers back to agent sessions asynchronously."
 )]
 pub struct Cli {
     /// Print the canonical agent-facing usage manual and exit
     #[arg(long)]
     pub skill: bool,
+
+    /// Select local storage (HTTP is reserved)
+    #[arg(long, global = true, value_enum, env = "AGENT_QUESTION_BACKEND")]
+    pub backend: Option<Backend>,
+
+    /// Exact database filename for the SQLite backend
+    #[arg(
+        long,
+        global = true,
+        env = "AGENT_QUESTION_SQLITE_PATH",
+        value_name = "FILE"
+    )]
+    pub sqlite_path: Option<PathBuf>,
 
     /// Override the state directory (default: $XDG_STATE_HOME/agent-question)
     #[arg(long, global = true, env = STATE_DIR_ENV, value_name = "PATH")]
@@ -46,7 +67,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Queue a new pending question request in active.jsonl
+    /// Queue a new pending question request
     Ask(AskArgs),
     /// Launch the interactive TUI (no ID) or answer/revise a request by ID
     Answer(AnswerArgs),
@@ -58,9 +79,9 @@ pub enum Commands {
     Dismiss(DismissArgs),
     /// Watch for answered, dismissed, or revised question requests
     Watch(WatchArgs),
-    /// Prune entries from history.jsonl
+    /// Prune entries from history
     Prune(PruneArgs),
-    /// Print resolved XDG state directory and JSONL file paths
+    /// Print resolved XDG state directory and storage paths
     Path(PathArgs),
 }
 
@@ -222,7 +243,7 @@ impl AnswerArgs {
 
 #[derive(Debug, Args)]
 pub struct ListArgs {
-    /// List answered and dismissed questions from history.jsonl
+    /// List answered and dismissed questions from history
     #[arg(long, conflicts_with = "all")]
     pub history: bool,
 
@@ -326,11 +347,11 @@ pub struct PruneArgs {
     #[arg(long, value_name = "N")]
     pub keep: Option<usize>,
 
-    /// Remove all entries from history.jsonl
+    /// Remove all entries from history
     #[arg(long)]
     pub all: bool,
 
-    /// Preview matching entries without modifying history.jsonl
+    /// Preview matching entries without modifying history
     #[arg(long)]
     pub dry_run: bool,
 
@@ -344,6 +365,56 @@ pub struct PathArgs {
     /// Print paths as a JSON object
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    backend: Option<Backend>,
+    #[serde(default)]
+    sqlite: SqliteConfig,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SqliteConfig {
+    path: Option<PathBuf>,
+}
+
+impl Config {
+    fn load() -> Result<Self> {
+        let variable = |key| {
+            std::env::var_os(key)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let Some(root) = variable("XDG_CONFIG_HOME")
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                variable("HOME")
+                    .filter(|p| p.is_absolute())
+                    .map(|p| p.join(".config"))
+            })
+        else {
+            return Ok(Self::default());
+        };
+        let dir = root.join("agent-question");
+        let file = dir.join("config.toml");
+        let contents = match fs::read_to_string(&file) {
+            Ok(s) => s,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+        };
+        let mut config: Self = toml::from_str(&contents)
+            .with_context(|| format!("invalid config {}", file.display()))?;
+        if let Some(path) = &mut config.sqlite.path {
+            if path.as_os_str().is_empty() {
+                bail!("empty sqlite.path in {}", file.display());
+            }
+            *path = dir.join(&*path);
+        }
+        Ok(config)
+    }
 }
 
 pub fn run() -> Result<()> {
@@ -360,7 +431,19 @@ pub fn run() -> Result<()> {
         std::process::exit(2);
     };
 
-    let store = Store::from_env(cli.dir)?;
+    let config = Config::load()?;
+    let store = match cli
+        .backend
+        .or(config.backend)
+        .unwrap_or(Backend::Filesystem)
+    {
+        Backend::Filesystem => Store::new(Store::resolve_dir(cli.dir)?),
+        Backend::Sqlite => match cli.sqlite_path.or(config.sqlite.path) {
+            Some(path) => Store::sqlite_file(path)?,
+            None => Store::sqlite_file(Store::resolve_dir(cli.dir)?.join("questions.sqlite3"))?,
+        },
+        Backend::Http => bail!("HTTP backend not implemented"),
+    };
 
     match command {
         Commands::Ask(args) => cmd_ask(&store, &args),
@@ -887,7 +970,7 @@ fn cmd_watch(store: &Store, args: &WatchArgs) -> Result<()> {
     let (tx, rx) = mpsc::channel::<()>();
     let mut watcher = notify::recommended_watcher(
         move |res: std::result::Result<NotifyEvent, notify::Error>| {
-            if res.is_ok() {
+            if res.is_ok_and(|event| !event.kind.is_access()) {
                 let _ = tx.send(());
             }
         },
@@ -985,9 +1068,16 @@ fn cmd_path(store: &Store, args: &PathArgs) -> Result<()> {
     if args.json {
         println!("{}", serde_json::to_string(&paths)?);
     } else {
-        println!("dir:     {}", paths.dir.display());
-        println!("active:  {}", paths.active.display());
-        println!("history: {}", paths.history.display());
+        println!("dir:     {}", store.dir().display());
+        match paths {
+            StorePaths::Filesystem {
+                active, history, ..
+            } => {
+                println!("active:  {}", active.display());
+                println!("history: {}", history.display());
+            }
+            StorePaths::Sqlite { database, .. } => println!("database: {}", database.display()),
+        }
     }
     Ok(())
 }

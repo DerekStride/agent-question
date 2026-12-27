@@ -27,7 +27,7 @@ use notify::{Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
 use ratatui::{backend::CrosstermBackend, layout::Rect, Frame, Terminal};
 
 use crate::{
-    store::Store,
+    store::{Store, StorePaths},
     tui::app::{App, ViewMode},
 };
 
@@ -91,9 +91,9 @@ impl FileSig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StoreSig {
-    active: FileSig,
-    history: FileSig,
+enum StoreSig {
+    Filesystem(FileSig, FileSig),
+    Sqlite(FileSig, FileSig),
 }
 
 impl StoreSig {
@@ -105,14 +105,23 @@ impl StoreSig {
     }
 
     fn capture(store: &Store) -> Self {
-        Self {
-            active: FileSig::capture(&store.active_path()),
-            history: FileSig::capture(&store.history_path()),
+        match store.paths() {
+            StorePaths::Filesystem {
+                active, history, ..
+            } => Self::Filesystem(FileSig::capture(&active), FileSig::capture(&history)),
+            StorePaths::Sqlite { database, .. } => {
+                let mut wal = database.clone().into_os_string();
+                wal.push("-wal");
+                Self::Sqlite(
+                    FileSig::capture(&database),
+                    FileSig::capture(Path::new(&wal)),
+                )
+            }
         }
     }
 }
 
-/// Launch the interactive TUI over `active.jsonl` and `history.jsonl`.
+/// Launch the interactive TUI over the selected store.
 pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Result<()> {
     // Ensure state directory exists so the filesystem watcher can attach immediately.
     fs::create_dir_all(store.dir())
@@ -122,7 +131,7 @@ pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Re
     let mut last_sig = StoreSig::capture(store);
     let mut app = App::from_store(store, initial_view)?;
 
-    // Watch the state directory for external JSONL changes.
+    // Watch the state directory for external storage changes.
     let (fs_tx, fs_rx) = mpsc::channel::<()>();
     let _watcher = start_watcher(store.dir(), fs_tx);
 
@@ -191,7 +200,7 @@ mod tests {
         let mut app = App::from_store(&store, ViewMode::Active).unwrap();
         let mut applied = StoreSig::capture(&store);
         let before = applied.clone();
-        fs::write(store.active_path(), "").unwrap();
+        fs::write(dir.path().join("active.jsonl"), "").unwrap();
         let lock = dir.path().join(".lock");
         let _socket = std::os::unix::net::UnixListener::bind(&lock).unwrap();
         applied.refresh(&store, &mut app);
