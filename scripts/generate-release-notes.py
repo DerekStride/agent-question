@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 
 CONVENTIONAL_COMMIT = re.compile(
-    r"^(?P<type>[a-z][a-z0-9-]*)(?:\((?P<scope>[^()\r\n]+)\))?(?P<breaking>!)?:s+(?P<description>.+)$"
+    r"^(?P<type>[a-z][a-z0-9-]*)(?:\((?P<scope>[^()\r\n]+)\))?(?P<breaking>!)?:\s+(?P<description>.+)$"
 )
 BREAKING_CHANGE = re.compile(r"^BREAKING[ -]CHANGE\s*:", re.MULTILINE)
 

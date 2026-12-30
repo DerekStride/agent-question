@@ -108,4 +108,4 @@ pi install "$PWD"
 
 ## Release reference
 
-`.github/workflows/publish.yml` runs on `v*` tag pushes. It verifies the tag matches both `Cargo.toml` and `package.json`, generates release notes, builds pre-compiled archives for macOS (`aarch64`, `x86_64`) and Linux (`x86_64`, `aarch64`), uploads them to GitHub Releases, and updates `DerekStride/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is configured.
+`.github/workflows/publish.yml` runs on `v*` tag pushes. It verifies the tag matches both `Cargo.toml` and `package.json`, generates release notes, builds pre-compiled archives for macOS (`aarch64`, `x86_64`) and Linux (`x86_64`, `aarch64`), uploads them to GitHub Releases, publishes the crate using `CARGO_REGISTRY_TOKEN`, and updates `DerekStride/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is configured.
