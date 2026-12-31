@@ -50,6 +50,7 @@ agent-question answer
 
 - Uses the Dracula **Alucard** (light) palette with Vim-first navigation: `j`/`k` move up and down, `Space` toggles options, `n` edits notes, `h`/`l` navigate across question tabs into the final **Submit** summary screen (where `Enter` submits), and `h` from the first question backs out to the queue list while preserving all draft progress.
 - Watches the selected queue live and reloads external changes without discarding in-progress drafts.
+- Reports pending request counts using the OSC 7501 program-status protocol. Supporting terminals such as Rex can indicate when answers are needed; their UI determines where the count appears. The count covers the selected queue across sessions, and the status clears when the queue is empty or the TUI exits.
 - Displays a clean empty screen when all pending questions have been answered.
 - Press `H` (or launch `agent-question answer --history`) to browse answered questions and modify any answer—saving bumps the revision so waiting agents receive the updated response automatically.
 - On any single-select or multi-select question, you can choose predefined options, attach extra notes alongside them, or skip the options completely and supply free-form notes instead.

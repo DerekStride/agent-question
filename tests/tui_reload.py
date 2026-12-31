@@ -45,7 +45,13 @@ class TerminalReload(unittest.TestCase):
                             ui.send_signal(signal.SIGCONT)
                             expect(master, b"Incoming prompt")
                             os.write(master, b"q")
-                            self.assertEqual(ui.wait(timeout=3), 0)
+                            # Keep draining the PTY while the TUI restores the terminal;
+                            # an unread full output buffer can block process exit.
+                            deadline = time.monotonic() + 3
+                            while ui.poll() is None and time.monotonic() < deadline:
+                                if select.select([master], [], [], 0.1)[0]:
+                                    os.read(master, 65536)
+                            self.assertEqual(ui.wait(timeout=1), 0)
                         finally:
                             if ui.poll() is None:
                                 ui.kill()

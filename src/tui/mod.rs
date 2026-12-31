@@ -11,12 +11,14 @@ pub use ui::{Focused, Inbox};
 
 use std::{
     fs, io,
+    io::Write,
     path::Path,
     sync::mpsc,
     time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, Utc};
 use crossterm::{
     event::{self, Event, KeyEvent, KeyEventKind},
@@ -54,6 +56,11 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = write!(
+            self.terminal.backend_mut(),
+            "\x1b]7501;state=clear:id=agent-question\x1b\\"
+        );
+        let _ = self.terminal.backend_mut().flush();
         let _ = disable_raw_mode();
         let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
         let _ = self.terminal.show_cursor();
@@ -121,6 +128,22 @@ impl StoreSig {
     }
 }
 
+// OSC 7501 is ignored by terminals that do not support program status.
+// Count requests, not individual questions: each request is answered as a unit.
+fn program_status(count: usize) -> String {
+    if count == 0 {
+        return "\x1b]7501;state=clear:id=agent-question\x1b\\".to_string();
+    }
+    let message = format!(
+        "{count} pending question request{}",
+        if count == 1 { "" } else { "s" }
+    );
+    format!(
+        "\x1b]7501;state=blocked:kind=question:id=agent-question:app=agent-question:msg={}\x1b\\",
+        STANDARD.encode(message)
+    )
+}
+
 /// Launch the interactive TUI over the selected store.
 pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Result<()> {
     // Ensure state directory exists so the filesystem watcher can attach immediately.
@@ -136,8 +159,20 @@ pub fn run(store: &Store, initial_view: ViewMode, frontend: impl Frontend) -> Re
     let _watcher = start_watcher(store.dir(), fs_tx);
 
     let mut guard = TerminalGuard::enter()?;
+    let mut reported_count = None;
 
     loop {
+        let count = app.active.len();
+        if reported_count != Some(count) {
+            write!(guard.terminal.backend_mut(), "{}", program_status(count))
+                .context("reporting terminal status")?;
+            guard
+                .terminal
+                .backend_mut()
+                .flush()
+                .context("flushing terminal status")?;
+            reported_count = Some(count);
+        }
         guard
             .terminal
             .draw(|frame| frontend.render(frame, frame.area(), &app, Utc::now()))
@@ -192,6 +227,23 @@ fn display_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_reports_pending_requests_and_clears_when_empty() {
+        assert_eq!(
+            program_status(0),
+            "\x1b]7501;state=clear:id=agent-question\x1b\\"
+        );
+        for (count, text) in [
+            (1, "1 pending question request"),
+            (2, "2 pending question requests"),
+        ] {
+            assert_eq!(program_status(count), format!(
+                "\x1b]7501;state=blocked:kind=question:id=agent-question:app=agent-question:msg={}\x1b\\",
+                STANDARD.encode(text)
+            ));
+        }
+    }
 
     #[test]
     fn failed_snapshot_keeps_previous_signature() {
